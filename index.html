@@ -85,9 +85,9 @@ h1,h2,h3,h4,p{margin:0}
 .tx .ic.out{background:var(--blue-soft)}
 .tx .ic.bill{background:var(--gold-soft)}
 .tx .mid{flex:1;min-width:0}
-.tx .t1{font-weight:700;font-size:14px;display:flex;align-items:center;gap:6px}
+.tx .t1{font-weight:700;font-size:14px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .tx .t1 em{font-style:normal;font-size:11px;font-weight:700;padding:1px 7px;border-radius:6px;background:#F2F4F7;color:var(--muted)}
-.tx .t2{font-size:12px;color:var(--muted);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tx .t2{font-size:11.5px;color:var(--muted);margin-top:2px;white-space:normal;line-height:1.45}
 .tx .end{text-align:left;flex:0 0 auto}
 .tx .amt{font-weight:800;font-size:14.5px}
 .tx .fee{font-size:11.5px;color:var(--green);font-weight:700}
@@ -168,6 +168,7 @@ code.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5
 .sheet .sub{font-size:12.5px;color:var(--muted);margin-bottom:6px}
 .toast{position:fixed;bottom:calc(88px + var(--safe));inset-inline:0;margin:0 auto;width:max-content;max-width:88%;background:var(--dark1);color:#fff;padding:11px 18px;border-radius:13px;font-size:13.5px;font-weight:700;z-index:60;opacity:0;transform:translateY(10px);transition:.22s;pointer-events:none}
 .toast.on{opacity:1;transform:translateY(0)}
+.est{display:inline-block;font-size:10.5px;font-weight:800;padding:1px 6px;border-radius:6px;background:var(--gold-soft);color:#B54708;vertical-align:middle}
 .pill{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;padding:3px 9px;border-radius:999px;background:var(--green-soft);color:#087443}
 .pill.warn{background:var(--gold-soft);color:#B54708}
 .pill.red{background:var(--red-soft);color:#B42318}
@@ -315,6 +316,7 @@ const DB = {
 
   async addTx(tx) {
     tx.id = tx.id || ('tx_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+    if (!tx.net) tx.net = networkOf(tx.phone);
     this.data.tx.push(tx);
     await this.save();
     return tx;
@@ -332,6 +334,14 @@ const DB = {
 };
 
 const r2 = n => Math.round((+n || 0) * 100) / 100;
+
+/* شبكة الطرف التاني من بادئة الرقم (للعرض والفلترة بس) */
+const NETWORKS = { '010': 'فودافون', '011': 'اتصالات', '012': 'أورنج', '015': 'وي' };
+function networkOf(phone) {
+  let p = String(phone || '').replace(/\D/g, '');
+  if (p.length === 12 && p.slice(0, 2) === '20') p = '0' + p.slice(2);
+  return NETWORKS[p.slice(0, 3)] || '';
+}
 
 function normalizeState(s) {
   s = s || {};
@@ -363,7 +373,7 @@ function normalizeState(s) {
       feeSource: t.feeSource || 'manual',
       cashback: t.cashback == null ? null : +t.cashback,
       balance: t.balance == null ? null : +t.balance,
-      phone: t.phone || '', raw: t.raw || '', source: t.source || 'manual',
+      phone: t.phone || '', net: t.net || networkOf(t.phone), raw: t.raw || '', source: t.source || 'manual',
       note: t.note || ''
     };
   });
@@ -507,9 +517,11 @@ function buildTx(parsed, opts) {
     : (opts.opFee != null ? +opts.opFee
       : (opFeeFromSms ? +parsed.opFee : commissionFor(type, amount, s.rules)));
   const clientFee = opts.clientFee != null ? +opts.clientFee : commissionFor(type, amount, s.client);
+  const phone = opts.phone != null ? opts.phone : (parsed.phone || '');
   return {
     ts: opts.ts || new Date().toISOString(),
     type, amount: r2(amount),
+    net: networkOf(phone),
     dir: opts.dir || (type === 'تحويل' ? 'out' : 'in'),
     opFee: r2(opFee),
     clientFee: r2(clientFee),
@@ -517,7 +529,7 @@ function buildTx(parsed, opts) {
     feeSource: type === 'استلام' ? 'none' : (opts.opFee != null ? 'manual' : (opFeeFromSms ? 'sms' : 'rule')),
     cashback: parsed.cashback == null ? null : +parsed.cashback,
     balance: parsed.balance == null ? null : +parsed.balance,
-    phone: opts.phone != null ? opts.phone : (parsed.phone || ''),
+    phone,
     raw: opts.raw != null ? opts.raw : (parsed.raw || ''),
     source: opts.source || 'manual'
   };
@@ -677,13 +689,15 @@ function makeDemoTx(settings) {
    تصدير CSV
    ============================================================ */
 function toCSV(rows) {
-  const head = ['التاريخ', 'الوقت', 'النوع', 'الاتجاه', 'المبلغ', 'رسوم المشغّل', 'عمولة المحل', 'صافي المكسب', 'رقم الطرف التاني', 'الرصيد', 'الكاش باك', 'المصدر', 'نص الرسالة'];
+  const head = ['التاريخ', 'الوقت', 'النوع', 'الاتجاه', 'المبلغ', 'رسوم المشغّل', 'عمولة المحل', 'صافي المكسب', 'رقم الطرف التاني', 'الشبكة', 'نوع الرسوم', 'الرصيد', 'الكاش باك', 'المصدر', 'نص الرسالة'];
   const lines = [head.join(',')];
   for (const t of rows) {
     const d = new Date(t.ts);
     const cells = [
       dayKey(d), timeStr(t.ts), t.type, t.dir === 'in' ? 'داخل' : 'خارج',
       t.amount, t.opFee, t.clientFee, t.profit, t.phone || '',
+      t.net || networkOf(t.phone),
+      t.feeSource === 'sms' ? 'مقروءة من الرسالة' : t.feeSource === 'none' ? 'مفيش رسوم' : t.feeSource === 'manual' ? 'يدوي' : 'تقديرية',
       t.balance == null ? '' : t.balance, t.cashback == null ? '' : t.cashback,
       t.source === 'demo' ? 'تجريبي' : t.source === 'webhook' ? 'رسالة' : 'يدوي',
       (t.raw || '').replace(/\s+/g, ' ')
@@ -698,7 +712,7 @@ function toCSV(rows) {
    ============================================================ */
 'use strict';
 
-const UI = { tab: 'today', opFilter: 'all', opQuery: '', range: 'month' };
+const UI = { tab: 'today', opFilter: 'all', opNet: 'all', opKind: 'all', opQuery: '', range: 'month' };
 
 const $ = sel => document.querySelector(sel);
 const view = () => document.getElementById('view');
@@ -755,8 +769,8 @@ function txRow(t) {
   return `<div class="tx" data-tx="${esc(t.id)}">
     <div class="ic ${cls}">${ic(TYPE_IC[t.type], 18)}</div>
     <div class="mid">
-      <div class="t1">${esc(t.type)} <em>${dirTxt}</em></div>
-      <div class="t2">${t.phone ? `<bdi dir="ltr">${esc(phoneFmt(t.phone))}</bdi>` : 'من غير رقم'} · ${timeStr(t.ts)}${t.source === 'demo' ? ' · تجريبي' : ''}</div>
+      <div class="t1">${esc(t.type)} <em>${dirTxt}</em>${t.feeSource === 'rule' ? '<span class="est">تقديري</span>' : ''}</div>
+      <div class="t2">${t.phone ? `<bdi dir="ltr">${esc(phoneFmt(t.phone))}</bdi>` : 'من غير رقم'}${t.net ? ` · ${esc(t.net)}` : ''} · ${timeStr(t.ts)}${t.source === 'demo' ? ' · تجريبي' : ''}</div>
     </div>
     <div class="end">
       <div class="amt num">${money(t.amount)} <span style="font-size:11px;font-weight:600;color:var(--muted)">ج.م</span></div>
@@ -811,6 +825,8 @@ function renderToday() {
 function renderOps() {
   let list = DB.tx();
   if (UI.opFilter !== 'all') list = list.filter(t => t.type === UI.opFilter);
+  if (UI.opNet !== 'all') list = list.filter(t => (t.net || networkOf(t.phone)) === UI.opNet);
+  if (UI.opKind !== 'all') list = list.filter(t => (UI.opKind === 'est' ? t.feeSource === 'rule' : t.feeSource === 'sms'));
   if (UI.opQuery) {
     const q = normalizeText(UI.opQuery);
     list = list.filter(t => normalizeText(t.phone).includes(q) || normalizeText(t.raw).includes(q) || String(t.amount).includes(q));
@@ -832,6 +848,14 @@ function renderOps() {
   <div class="chips">
     ${[['all', 'الكل'], ['تحويل', 'تحويل'], ['استلام', 'استلام'], ['فاتورة', 'فواتير']].map(([v, l]) =>
       `<button class="chip ${UI.opFilter === v ? 'on' : ''}" data-filter="${v}">${l}</button>`).join('')}
+  </div>
+  <div class="chips">
+    ${[['all', 'كل الشبكات'], ['فودافون', 'فودافون'], ['اتصالات', 'اتصالات'], ['أورنج', 'أورنج'], ['وي', 'وي']].map(([v, l]) =>
+      `<button class="chip ${UI.opNet === v ? 'on' : ''}" data-netfilter="${v}">${l}</button>`).join('')}
+  </div>
+  <div class="chips">
+    ${[['all', 'كل الرسوم'], ['sms', 'رسوم مقروءة'], ['est', 'رسوم تقديرية']].map(([v, l]) =>
+      `<button class="chip ${UI.opKind === v ? 'on' : ''}" data-kindfilter="${v}">${l}</button>`).join('')}
   </div>
   <div class="search">${ic('search', 18)}<input id="opSearch" placeholder="دوّر برقم أو مبلغ" value="${esc(UI.opQuery)}"></div>
   ${body}`;
@@ -1102,10 +1126,11 @@ function sheetTx(id) {
     <div class="sub">${dayLabel(dayKey(t.ts))} · ${timeStr(t.ts)}</div>
     <div class="card flat">
       <div class="kv"><span>الاتجاه</span><b>${t.dir === 'in' ? 'داخل المحفظة' : 'خارج المحفظة'}</b></div>
-      <div class="kv"><span>رسوم المشغّل</span><b class="num">${money(t.opFee)} ج.م <span style="font-size:11px;color:var(--soft)">(${src})</span></b></div>
+      <div class="kv"><span>رسوم المشغّل</span><b class="num">${money(t.opFee)} ج.م <span style="font-size:11px;color:var(--soft)">(${src})</span>${t.feeSource === 'rule' ? ' <span class="est">تقديري</span>' : ''}</b></div>
       <div class="kv"><span>عمولة المحل من العميل</span><b class="num">${money(t.clientFee)} ج.م</b></div>
       <div class="kv"><span>صافي المكسب</span><b class="num" style="color:var(--green)">${money(t.profit)} ج.م</b></div>
       <div class="kv"><span>رقم الطرف التاني</span><b class="num">${t.phone ? `<bdi dir="ltr">${esc(phoneFmt(t.phone))}</bdi>` : '—'}</b></div>
+      <div class="kv"><span>شبكة الطرف التاني</span><b>${t.net ? esc(t.net) : 'مش معروفة'}</b></div>
       ${t.balance != null ? `<div class="kv"><span>الرصيد وقتها</span><b class="num">${money(t.balance)} ج.م</b></div>` : ''}
       ${t.cashback != null ? `<div class="kv"><span>كاش باك</span><b class="num">${money(t.cashback)} ج.م</b></div>` : ''}
       <div class="kv"><span>المصدر</span><b>${t.source === 'demo' ? 'بيانات تجريبية' : t.source === 'webhook' ? 'رسالة تلقائية' : 'إضافة يدوية'}</b></div>
@@ -1173,11 +1198,13 @@ document.querySelector('.nav').addEventListener('click', e => {
 document.getElementById('mask').addEventListener('click', closeSheet);
 
 view().addEventListener('click', async e => {
-  const el = e.target.closest('[data-act],[data-filter],[data-range],[data-rule],[data-tx]');
+  const el = e.target.closest('[data-act],[data-filter],[data-netfilter],[data-kindfilter],[data-range],[data-rule],[data-tx]');
   if (!el) return;
   const act = el.dataset.act;
 
   if (el.dataset.filter) { UI.opFilter = el.dataset.filter; render(); return; }
+  if (el.dataset.netfilter) { UI.opNet = el.dataset.netfilter; render(); return; }
+  if (el.dataset.kindfilter) { UI.opKind = el.dataset.kindfilter; render(); return; }
   if (el.dataset.range) { UI.range = el.dataset.range; render(); return; }
   if (el.dataset.rule) { sheetRule(el.dataset.kind || 'rules', el.dataset.rule); return; }
   if (el.dataset.tx && !act) { sheetTx(el.dataset.tx); return; }
