@@ -186,6 +186,13 @@ ul.steps li::marker{color:var(--green);font-weight:800}
 .search .i{color:var(--soft)}
 .tx .ic svg{stroke-width:2.1}
 .rule .ic svg{stroke-width:2}
+
+/* ---------- محرر الشرائح ---------- */
+.tierhead{display:grid;grid-template-columns:1fr 1fr 34px;gap:8px;font-size:11px;color:var(--muted);font-weight:700;margin-bottom:6px}
+.tier{display:grid;grid-template-columns:1fr 1fr 34px;gap:8px;align-items:center;margin-bottom:8px}
+.tier input{border:1.5px solid var(--line);border-radius:11px;padding:9px 10px;font-size:14px;outline:0;width:100%;background:#fff;text-align:center}
+.tier input:focus{border-color:#9CD3B4;box-shadow:0 0 0 4px rgba(15,169,88,.08)}
+.tier .del{width:34px;height:36px;border-radius:10px;background:var(--red-soft);color:#B42318;font-size:13px;font-weight:800}
 </style>
 </head>
 <body>
@@ -231,25 +238,50 @@ ul.steps li::marker{color:var(--green);font-weight:800}
 
 const STORE_KEY = 'kash.data.v1';
 const TYPES = ['تحويل', 'استلام', 'فاتورة'];
+const TYPE_ICON = { 'تحويل': '↗', 'استلام': '↙', 'فاتورة': '🧾' };
 
+/* شرائح رسوم المشغّل الافتراضية (مبلغ ثابت حسب قيمة العملية) */
+const DEFAULT_TIERS = [
+  { upTo: 1000, fee: 5 },
+  { upTo: 2000, fee: 10 },
+  { upTo: 3000, fee: 15 },
+  { upTo: null, fee: 15 }
+];
+/* العمولة اللي بتتاخد من العميل — قيمة مؤقتة لحد ما تتحدد */
+const CLIENT_TIERS = [
+  { upTo: 1000, fee: 10 },
+  { upTo: 2000, fee: 15 },
+  { upTo: 3000, fee: 20 },
+  { upTo: null, fee: 20 }
+];
+const RULES_VERSION = 3;
+
+const tiers = t => JSON.parse(JSON.stringify(t));
 
 const DEFAULT_SETTINGS = {
   shop: { name: 'محل الموبايلات', wallet: '', phone: '' },
+  // رسوم المشغّل: بتتقرا من الرسالة، والشرائح دي بديل لما الرسالة مفيهاش رسوم
   rules: {
-    'تحويل': { mode: 'percent', value: 1,   min: 0, max: 0 },
-    'استلام': { mode: 'fixed',   value: 3,   min: 0, max: 0 },
+    'تحويل': { mode: 'tiers', tiers: tiers(DEFAULT_TIERS), value: 0, min: 0, max: 0 },
+    'استلام': { mode: 'tiers', tiers: tiers(DEFAULT_TIERS), value: 0, min: 0, max: 0 },
     'فاتورة': { mode: 'percent', value: 0.5, min: 0, max: 0 }
   },
+  // العمولة اللي بتتاخد من العميل
+  client: {
+    'تحويل': { mode: 'tiers', tiers: tiers(CLIENT_TIERS), value: 0, min: 0, max: 0 },
+    'استلام': { mode: 'tiers', tiers: tiers(CLIENT_TIERS), value: 0, min: 0, max: 0 },
+    'فاتورة': { mode: 'percent', value: 1, min: 0, max: 0 }
+  },
+  rulesVersion: RULES_VERSION,
   apiKey: 'kash_' + Math.random().toString(36).slice(2, 10)
 };
 
 const DB = {
-  mode: 'local',            // local = على الجهاز | server = على السيرفر
+  mode: 'local',
   storageOk: true,
   data: { tx: [], settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) },
 
   async init() {
-    // لو التطبيق شغال على سيرفر (فيه API) نستخدم قاعدة بيانات السيرفر
     try {
       const r = await fetch('api/state', { cache: 'no-store' });
       if (r.ok) {
@@ -299,26 +331,47 @@ const DB = {
   async clearTx() { this.data.tx = []; await this.save(); }
 };
 
+const r2 = n => Math.round((+n || 0) * 100) / 100;
+
 function normalizeState(s) {
   s = s || {};
   const out = { tx: Array.isArray(s.tx) ? s.tx : [], settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) };
   if (s.settings) {
     out.settings.shop = Object.assign(out.settings.shop, s.settings.shop || {});
     out.settings.rules = Object.assign(out.settings.rules, s.settings.rules || {});
+    out.settings.client = Object.assign(out.settings.client, s.settings.client || {});
     if (s.settings.apiKey) out.settings.apiKey = s.settings.apiKey;
+    if (s.settings.rulesVersion) out.settings.rulesVersion = s.settings.rulesVersion;
   }
-  out.tx = out.tx.map(t => ({
-    id: t.id, ts: t.ts, type: TYPES.includes(t.type) ? t.type : 'تحويل',
-    dir: t.dir === 'in' ? 'in' : 'out', amount: +t.amount || 0,
-    fee: +t.fee || 0, balance: t.balance == null ? null : +t.balance,
-    phone: t.phone || '', raw: t.raw || '', source: t.source || 'manual',
-    note: t.note || ''
-  }));
+  if (!(out.settings.rulesVersion >= RULES_VERSION)) {
+    out.settings.rules['تحويل'] = { mode: 'tiers', tiers: tiers(DEFAULT_TIERS), value: 0, min: 0, max: 0 };
+    out.settings.rules['استلام'] = { mode: 'tiers', tiers: tiers(DEFAULT_TIERS), value: 0, min: 0, max: 0 };
+    out.settings.client['تحويل'] = { mode: 'tiers', tiers: tiers(CLIENT_TIERS), value: 0, min: 0, max: 0 };
+    out.settings.client['استلام'] = { mode: 'tiers', tiers: tiers(CLIENT_TIERS), value: 0, min: 0, max: 0 };
+    out.settings.rulesVersion = RULES_VERSION;
+  }
+  out.tx = out.tx.map(t => {
+    const opFee = t.opFee != null ? +t.opFee : (t.fee != null ? +t.fee : null);
+    const clientFee = t.clientFee != null ? +t.clientFee : (t.fee != null ? +t.fee : null);
+    return {
+      id: t.id, ts: t.ts, type: TYPES.includes(t.type) ? t.type : 'تحويل',
+      dir: t.dir === 'in' ? 'in' : 'out',
+      amount: +t.amount || 0,
+      opFee: opFee == null ? 0 : r2(opFee),
+      clientFee: clientFee == null ? 0 : r2(clientFee),
+      profit: r2((clientFee == null ? 0 : clientFee) - (opFee == null ? 0 : opFee)),
+      feeSource: t.feeSource || 'manual',
+      cashback: t.cashback == null ? null : +t.cashback,
+      balance: t.balance == null ? null : +t.balance,
+      phone: t.phone || '', raw: t.raw || '', source: t.source || 'manual',
+      note: t.note || ''
+    };
+  });
   return out;
 }
 
 /* ============================================================
-   قراءة رسالة فودافون كاش
+   قراءة رسالة الكاش (فودافون / اتصالات / أي مشغّل)
    ============================================================ */
 const AR_DIGITS = { '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4', '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9', '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4', '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9' };
 
@@ -333,11 +386,11 @@ function normalizeText(s) {
 }
 
 /* --- صيغ الرسائل ---
-   كل صيغة: regex + النوع + اتجاه الفلوس.
-   عايز تضيف صيغة جديدة؟ ضيف عنصر في PATTERNS بالشكل ده:
-   { id:'اسم', re:/النص/ , type:'تحويل'|'استلام'|'فاتورة', dir:'in'|'out' }
-   المبلغ بيتقرا من أول مجموعة ( ) في الـ regex. */
+   كل صيغة: regex + النوع + اتجاه الفلوس. المبلغ من أول مجموعة ( ).
+   عايز تضيف صيغة جديدة؟ ضيف عنصر هنا بس:
+   { id:'اسم', re:/النص/, type:'تحويل'|'استلام'|'فاتورة', dir:'in'|'out' } */
 const PATTERNS = [
+  { id: 'etisalat-send', re: /(?:تم\s+)?تحويل\s+مبلغ\s+([\d]+(?:\.\d+)?)\s*(?:ج\.م|جنيه|EGP)?\s*(?:الي|الى|ل)\s*رقم/i, type: 'تحويل', dir: 'out' },
   { id: 'vf-send',      re: /(?:تم\s+)?(?:ارسال|ارسلت|تحويل)\s+(?:مبلغ\s+)?([\d]+(?:\.\d+)?)\s*(?:جنيه|ج\.م|جنية|EGP|LE)?\s*(?:الي|الى|لـ?)/i, type: 'تحويل', dir: 'out' },
   { id: 'vf-send2',     re: /(?:قمت\s+ب)?تحويل\s+(?:مبلغ\s+)?([\d]+(?:\.\d+)?)/i, type: 'تحويل', dir: 'out' },
   { id: 'vf-receive',   re: /(?:تم\s+)?استلام\s+(?:مبلغ\s+)?([\d]+(?:\.\d+)?)/i, type: 'استلام', dir: 'in' },
@@ -349,7 +402,10 @@ const PATTERNS = [
 function parseSMS(rawText) {
   const raw = String(rawText || '');
   const t = normalizeText(raw);
-  const out = { type: null, dir: null, amount: null, phone: '', balance: null, pattern: null, confidence: 0, notes: [] };
+  const out = {
+    type: null, dir: null, amount: null, phone: '', balance: null,
+    opFee: null, cashback: null, pattern: null, confidence: 0, notes: []
+  };
 
   // 1) الصيغ المعروفة
   for (const p of PATTERNS) {
@@ -363,7 +419,7 @@ function parseSMS(rawText) {
     }
   }
 
-  // 2) لو مفيش صيغة معروفة: نحاول نفهم من الكلمات
+  // 2) من غير صيغة معروفة: نفهم من الكلمات
   if (!out.type) {
     if (/فاتوره|فواتير|كهربا|غاز|مياه|شحن\s+رصيد|انترنت/.test(t)) out.type = 'فاتورة';
     else if (/استلم|استلام|وردت|وارد|ايداع|اضيف|تم\s+اضافه/.test(t)) out.type = 'استلام';
@@ -371,24 +427,37 @@ function parseSMS(rawText) {
     if (out.type) out.notes.push('النوع اتحدد من كلمات الرسالة، راجعه.');
   }
 
-  // 3) الاتجاه: على محفظتك = داخل، من محفظتك = خارج
+  // 3) الاتجاه
   if (!out.dir) {
     if (/الي\s+محفظتك|الى\s+محفظتك|محفظتك\s+الان|تم\s+اضافه/.test(t)) out.dir = 'in';
     else if (/من\s+محفظتك|خصم\s+من|تم\s+خصم/.test(t)) out.dir = 'out';
     else out.dir = out.type === 'استلام' ? 'in' : 'out';
   }
 
-  // 4) المبلغ: أول رقم جنيه في الرسالة
+  // 4) المبلغ
   if (!out.amount) {
     const m = t.match(/([\d]+(?:\.\d+)?)\s*(?:جنيه|ج\.م|جنية|EGP|LE)/i) || t.match(/مبلغ\s*([\d]+(?:\.\d+)?)/i);
     if (m) { out.amount = parseAmount(m[1]); out.notes.push('المبلغ اتقرا من غير صيغة معروفة، راجعه.'); }
   }
 
-  // 5) الرصيد
-  const b = t.match(/رصيد(?:ك)?(?:\s+الحالي)?\s*:?\s*([\d]+(?:\.\d+)?)/i);
+  // 5) رسوم المشغّل — مكتوبة جوه الرسالة
+  if (/بدون\s+رسوم|من\s+غير\s+رسوم|مفيش\s+رسوم/.test(t)) {
+    out.opFee = 0;
+  } else {
+    const f = t.match(/رسوم(?:\s+[^\d]{0,25})?([\d]+(?:\.\d+)?)/i);
+    if (f) out.opFee = parseAmount(f[1]);
+  }
+
+  // 6) الكاش باك
+  const cb = t.match(/كاش\s*باك\s*:?\s*([\d]+(?:\.\d+)?)/i);
+  if (cb) out.cashback = parseAmount(cb[1]);
+
+  // 7) الرصيد
+  const b = t.match(/رصيد\s+متبقي\s*:?\s*([\d]+(?:\.\d+)?)/i)
+        || t.match(/رصيد(?:ك)?(?:\s+الحالي)?\s*:?\s*([\d]+(?:\.\d+)?)/i);
   if (b) out.balance = parseAmount(b[1]);
 
-  // 6) رقم الطرف التاني (مش رقم المحل نفسه)
+  // 8) رقم الطرف التاني (مش رقم المحل)
   const own = normalizeText(DB.settings().shop.wallet || '');
   const phones = (t.match(/01[0125]\d{8}/g) || []).filter(p => p !== own);
   if (phones.length) out.phone = phones[0];
@@ -402,18 +471,72 @@ function parseSMS(rawText) {
 function parseAmount(s) { return parseFloat(String(s).replace(/,/g, '')) || 0; }
 
 /* ============================================================
-   حساب العمولة والمكسب
+   العمولة: رسوم المشغّل + عمولة المحل
    ============================================================ */
 function commissionFor(type, amount, rules) {
   const r = (rules && rules[type]) || DEFAULT_SETTINGS.rules[type] || { mode: 'fixed', value: 0 };
-  let fee = r.mode === 'percent' ? (+amount * (+r.value || 0)) / 100 : (+r.value || 0);
-  if (r.min && fee < +r.min) fee = +r.min;
-  if (r.max && fee > +r.max) fee = +r.max;
-  return Math.round(fee * 100) / 100;
+  let fee;
+  if (r.mode === 'tiers') {
+    fee = tierFee(amount, r.tiers);
+  } else {
+    fee = r.mode === 'percent' ? (+amount * (+r.value || 0)) / 100 : (+r.value || 0);
+    if (r.min && fee < +r.min) fee = +r.min;
+    if (r.max && fee > +r.max) fee = +r.max;
+  }
+  return r2(fee);
+}
+
+/* أعلى شريحة تتحقق (upTo = null يعني بلا حد) */
+function tierFee(amount, tiers) {
+  const list = (tiers || []).slice().sort((a, b) =>
+    (a.upTo == null ? Infinity : +a.upTo) - (b.upTo == null ? Infinity : +b.upTo));
+  if (!list.length) return 0;
+  const hit = list.find(t => t.upTo == null || +amount <= +t.upTo);
+  return +(hit || list[list.length - 1]).fee || 0;
+}
+
+/* حساب عملية كاملة: الرسوم من الرسالة لو موجودة، وإلا من الشرائح */
+function buildTx(parsed, opts) {
+  opts = opts || {};
+  const s = DB.settings();
+  const type = opts.type || parsed.type || 'تحويل';
+  const amount = opts.amount != null ? +opts.amount : (+parsed.amount || 0);
+  const opFeeFromSms = parsed.opFee != null && parsed.opFee !== '';
+  const opFee = opts.opFee != null ? +opts.opFee
+    : (opFeeFromSms ? +parsed.opFee : commissionFor(type, amount, s.rules));
+  const clientFee = opts.clientFee != null ? +opts.clientFee : commissionFor(type, amount, s.client);
+  return {
+    ts: opts.ts || new Date().toISOString(),
+    type, amount: r2(amount),
+    dir: opts.dir || (type === 'تحويل' ? 'out' : 'in'),
+    opFee: r2(opFee),
+    clientFee: r2(clientFee),
+    profit: r2(clientFee - opFee),
+    feeSource: opts.opFee != null ? 'manual' : (opFeeFromSms ? 'sms' : 'tiers'),
+    cashback: parsed.cashback == null ? null : +parsed.cashback,
+    balance: parsed.balance == null ? null : +parsed.balance,
+    phone: opts.phone != null ? opts.phone : (parsed.phone || ''),
+    raw: opts.raw != null ? opts.raw : (parsed.raw || ''),
+    source: opts.source || 'manual'
+  };
+}
+
+function ruleShort(r) {
+  if (!r) return '—';
+  if (r.mode === 'tiers') {
+    const fees = (r.tiers || []).map(t => +t.fee || 0);
+    return `شرائح · أقصى ${money(Math.max.apply(null, fees.concat([0])))} ج.م`;
+  }
+  return ruleText(r);
 }
 
 function ruleText(r) {
   if (!r) return '—';
+  if (r.mode === 'tiers') {
+    const t = (r.tiers || []).slice().sort((a, b) =>
+      (a.upTo == null ? Infinity : +a.upTo) - (b.upTo == null ? Infinity : +b.upTo));
+    return t.map(x => x.upTo == null ? `${x.fee} ج.م فوق كده` : `${x.fee} ج.م حتى ${money(x.upTo)}`).join(' · ');
+  }
   let s = r.mode === 'percent' ? `${r.value}% من المبلغ` : `${r.value} ج.م لكل عملية`;
   if (r.min) s += ` (أقل حاجة ${r.min})`;
   if (r.max) s += ` (أقصى حاجة ${r.max})`;
@@ -440,11 +563,7 @@ const ICONS = {
   warn: '<path d="M12 4 2.5 20h19z"/><path d="M12 10v4"/><circle cx="12" cy="17" r=".9" fill="currentColor" stroke="none"/>',
   arrowUp: '<path d="M7 17 17 7"/><path d="M9 7h8v8"/>',
   arrowDown: '<path d="M17 7 7 17"/><path d="M15 17H7V9"/>',
-  receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
-  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
-  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/>',
-  list: '<path d="M4 6h16M4 12h16M4 18h10"/>',
-  gear: '<circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'
+  receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>'
 };
 function ic(name, size) {
   const s = size || 18;
@@ -497,41 +616,54 @@ function sum(arr, f) { return arr.reduce((a, x) => a + (f ? f(x) : x), 0); }
 /* ============================================================
    بيانات تجريبية
    ============================================================ */
-const DEMO_NAMES = ['01012345678', '01198765432', '01234567890', '01555667788', '01099887766', '01122334455', '01277889900'];
+const DEMO_NAMES = ['01042054709', '01198765432', '01234567890', '01555667788', '01099887766', '01122334455', '01277889900'];
 
 function makeDemoTx(settings) {
-  const rules = settings.rules;
   const out = [];
   const now = new Date();
-  let seed = 20261225;
+  let seed = 20261226;
   const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   const plan = [
-    { d: 0, n: 6 }, { d: 1, n: 7 }, { d: 2, n: 4 }, { d: 3, n: 6 }, { d: 4, n: 5 },
+    { d: 0, n: 5 }, { d: 1, n: 7 }, { d: 2, n: 4 }, { d: 3, n: 6 }, { d: 4, n: 5 },
     { d: 5, n: 3 }, { d: 6, n: 6 }, { d: 7, n: 4 }, { d: 8, n: 5 }, { d: 9, n: 3 }, { d: 10, n: 4 }, { d: 11, n: 2 }
   ];
   let balance = 8400;
   for (const day of plan) {
     for (let i = 0; i < day.n; i++) {
       const r = rnd();
-      const type = r < 0.52 ? 'تحويل' : r < 0.92 ? 'استلام' : 'فاتورة';
+      const type = r < 0.55 ? 'تحويل' : r < 0.93 ? 'استلام' : 'فاتورة';
       const amount = type === 'فاتورة'
         ? Math.round((60 + rnd() * 420) / 5) * 5
         : Math.round((150 + rnd() * 4850) / 10) * 10;
       const dir = type === 'تحويل' ? 'out' : 'in';
-      const fee = commissionFor(type, amount, rules);
+      const promo = type !== 'فاتورة' && rnd() < 0.18; // تحويلة علينا: مفيش رسوم
+      const opFee = type === 'فاتورة' ? commissionFor(type, amount, settings.rules)
+        : (promo ? 0 : commissionFor(type, amount, settings.rules));
+      const clientFee = commissionFor(type, amount, settings.client);
       balance = Math.max(400, balance + (dir === 'in' ? amount : -amount));
       const phone = DEMO_NAMES[Math.floor(rnd() * DEMO_NAMES.length)];
-      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day.d,
+      let d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - day.d,
         Math.floor(8 + rnd() * 13), Math.floor(rnd() * 60));
-      if (d.getTime() > now.getTime()) d.setDate(d.getDate() - 1);
+      if (d.getTime() > now.getTime()) {
+        if (day.d === 0) {
+          // عمليات النهاردة تتوزع على الساعات اللي فاتت من النهاردة
+          const minsToday = now.getHours() * 60 + now.getMinutes();
+          const ago = 20 + Math.floor(rnd() * Math.max(30, Math.min(360, minsToday - 10)));
+          d = new Date(now.getTime() - ago * 60000);
+        } else {
+          d.setDate(d.getDate() - 1);
+        }
+      }
+      const raw = type === 'تحويل'
+        ? `تم تحويل مبلغ ${amount}.00 ج.م الى رقم ${phone} بنجاح. رسوم التحويل ${opFee}.00 جنيه. رصيد متبقي ${Math.round(balance)}.00 ... ورصيد الكاش باك 0.00. خبر يثبت من etisalat money`
+        : type === 'استلام'
+          ? `تم استلام مبلغ ${amount}.00 جنيه من ${phone} الي محفظتك. رسوم الاستلام ${opFee}.00 جنيه. رصيدك الحالي ${Math.round(balance)}.00 جنيه`
+          : `تم دفع فاتورة بمبلغ ${amount}.00 جنيه. رسوم الخدمة ${opFee}.00 جنيه. رصيدك الحالي ${Math.round(balance)}.00 جنيه`;
       out.push({
-        id: 'demo_' + day.d + '_' + i, ts: d.toISOString(), type, dir, amount, fee,
-        balance: Math.round(balance), phone, source: 'demo',
-        raw: type === 'تحويل'
-          ? `تم تحويل مبلغ ${amount} جنيه من محفظتك الي ${phone}. رصيدك الحالي ${Math.round(balance)} جنيه`
-          : type === 'استلام'
-            ? `تم استلام مبلغ ${amount} جنيه من ${phone} الي محفظتك. رصيدك الحالي ${Math.round(balance)} جنيه`
-            : `تم دفع فاتورة بمبلغ ${amount} جنيه. رصيدك الحالي ${Math.round(balance)} جنيه`
+        id: 'demo_' + day.d + '_' + i, ts: d.toISOString(), type, dir,
+        amount: r2(amount), opFee: r2(opFee), clientFee: r2(clientFee), profit: r2(clientFee - opFee),
+        feeSource: promo ? 'sms' : 'sms', cashback: 0, balance: Math.round(balance),
+        phone, source: 'demo', raw
       });
     }
   }
@@ -542,13 +674,14 @@ function makeDemoTx(settings) {
    تصدير CSV
    ============================================================ */
 function toCSV(rows) {
-  const head = ['التاريخ', 'الوقت', 'النوع', 'الاتجاه', 'المبلغ', 'العمولة', 'رقم الطرف التاني', 'الرصيد', 'المصدر', 'نص الرسالة'];
+  const head = ['التاريخ', 'الوقت', 'النوع', 'الاتجاه', 'المبلغ', 'رسوم المشغّل', 'عمولة المحل', 'صافي المكسب', 'رقم الطرف التاني', 'الرصيد', 'الكاش باك', 'المصدر', 'نص الرسالة'];
   const lines = [head.join(',')];
   for (const t of rows) {
     const d = new Date(t.ts);
     const cells = [
       dayKey(d), timeStr(t.ts), t.type, t.dir === 'in' ? 'داخل' : 'خارج',
-      t.amount, t.fee, t.phone || '', t.balance == null ? '' : t.balance,
+      t.amount, t.opFee, t.clientFee, t.profit, t.phone || '',
+      t.balance == null ? '' : t.balance, t.cashback == null ? '' : t.cashback,
       t.source === 'demo' ? 'تجريبي' : t.source === 'webhook' ? 'رسالة' : 'يدوي',
       (t.raw || '').replace(/\s+/g, ' ')
     ].map(v => `"${String(v).replace(/"/g, '""')}"`);
@@ -593,7 +726,9 @@ function totals(list) {
   return {
     count: list.length,
     amount: sum(list, t => t.amount),
-    fee: sum(list, t => t.fee),
+    opFee: sum(list, t => t.opFee),
+    clientFee: sum(list, t => t.clientFee),
+    profit: sum(list, t => t.profit),
     inAmt: sum(list.filter(t => t.type === 'تحويل'), t => t.amount),
     outAmt: sum(list.filter(t => t.type === 'استلام'), t => t.amount)
   };
@@ -611,8 +746,7 @@ function inRange(range) {
 }
 
 /* ---------- صف عملية ---------- */
-function txRow(t, opts) {
-  opts = opts || {};
+function txRow(t) {
   const cls = t.type === 'تحويل' ? 'out' : t.type === 'استلام' ? 'in' : 'bill';
   const dirTxt = t.dir === 'in' ? 'داخل' : 'خارج';
   return `<div class="tx" data-tx="${esc(t.id)}">
@@ -623,7 +757,7 @@ function txRow(t, opts) {
     </div>
     <div class="end">
       <div class="amt num">${money(t.amount)} <span style="font-size:11px;font-weight:600;color:var(--muted)">ج.م</span></div>
-      <div class="fee num ${t.fee ? '' : 'zero'}"><bdi dir="ltr">+${money(t.fee)}</bdi> مكسب</div>
+      <div class="fee num ${t.profit ? '' : 'zero'}"><bdi dir="ltr">${t.profit >= 0 ? '+' : ''}${money(t.profit)}</bdi> صافي</div>
     </div>
   </div>`;
 }
@@ -634,17 +768,18 @@ function renderToday() {
   const t = totals(list);
   const all = DB.tx();
   const last = all.slice(0, 6);
+  const s = DB.settings();
   const storageWarn = !DB.storageOk
-    ? `<div class="banner">${ic('warn', 15)} المتصفح مش بيسمح بحفظ البيانات على الجهاز في الوضع الحالي. افتح التطبيق من اللينك (أو نزّله على الشاشة) عشان العمليات تتحفظ.</div>` : '';
+    ? `<div class="banner">${ic('warn', 15)}<div>المتصفح مش بيسمح بحفظ البيانات على الجهاز في الوضع الحالي. افتح التطبيق من اللينك عشان العمليات تتحفظ.</div></div>` : '';
 
   return `
   <div class="hero">
-    <div class="lbl">${ic('wallet', 15)} مكسب النهاردة</div>
-    <div class="big num">${money(t.fee)} <span>ج.م</span></div>
+    <div class="lbl">${ic('wallet', 15)} صافي مكسب النهاردة</div>
+    <div class="big num">${money(t.profit)} <span>ج.م</span></div>
     <div class="row3">
       <div><b class="num">${t.count}</b><i>عمليات</i></div>
-      <div><b class="num">${money(t.inAmt)}</b><i>تحويل (ج.م)</i></div>
-      <div><b class="num">${money(t.outAmt)}</b><i>استلام (ج.م)</i></div>
+      <div><b class="num">${money(t.clientFee)}</b><i>عمولة المحل</i></div>
+      <div><b class="num">${money(t.opFee)}</b><i>رسوم المشغّل</i></div>
     </div>
   </div>
 
@@ -657,14 +792,15 @@ function renderToday() {
 
   <div class="sec"><h2>آخر العمليات</h2>${all.length ? '<button class="link" data-act="go-ops">كل العمليات ←</button>' : ''}</div>
   <div class="card">
-    ${last.length ? `<div class="txlist">${last.map(x => txRow(x)).join('')}</div>`
-      : `<div class="empty"><span class="em">${ic('receipt', 42)}</span>لسه مفيش عمليات.<br>اضغط «ضيف عملية» والصق رسالة فودافون كاش،<br>أو جرّب ببيانات تجريبية تشوف الشكل.</div>`}
+    ${last.length ? `<div class="txlist">${last.map(txRow).join('')}</div>`
+      : `<div class="empty"><span class="em">${ic('receipt', 42)}</span>لسه مفيش عمليات.<br>اضغط «ضيف عملية» والصق رسالة الكاش،<br>أو جرّب ببيانات تجريبية تشوف الشكل.</div>`}
   </div>
 
   <div class="card flat">
     <div class="kv"><span>طريقة الحفظ</span><b>${DB.mode === 'server' ? 'على السيرفر — متاح من أي موبايل' : 'على الموبايل ده'}</b></div>
-    <div class="kv"><span>عمولة التحويل</span><b>${esc(ruleText(DB.settings().rules['تحويل']))}</b></div>
-    <div class="kv"><span>عمولة الاستلام</span><b>${esc(ruleText(DB.settings().rules['استلام']))}</b></div>
+    <div class="kv"><span>عمولة المحل من العميل</span><b>${esc(ruleShort(s.client['تحويل']))}</b></div>
+    <div class="kv"><span>رسوم المشغّل (لو الرسالة مفيهاش)</span><b>${esc(ruleShort(s.rules['تحويل']))}</b></div>
+    <div class="kv"><span>المكسب</span><b>العمولة − الرسوم</b></div>
   </div>`;
 }
 
@@ -682,9 +818,9 @@ function renderOps() {
 
   const body = keys.length ? keys.map(k => {
     const g = groups[k];
-    const p = sum(g, x => x.fee);
+    const p = sum(g, x => x.profit);
     return `<div class="daysep"><span>${dayLabel(k)}</span><b class="num"><bdi dir="ltr">+${money(p)}</bdi> ج.م</b></div>
-      <div class="card" style="margin-top:0"><div class="txlist">${g.map(x => txRow(x)).join('')}</div></div>`;
+      <div class="card" style="margin-top:0"><div class="txlist">${g.map(txRow).join('')}</div></div>`;
   }).join('') : `<div class="card"><div class="empty"><span class="em">${ic('search', 40)}</span>مفيش عمليات بالفلتر ده.</div></div>`;
 
   return `
@@ -704,7 +840,9 @@ function renderReports() {
   const t = totals(list);
   const rows = TYPES.map(ty => {
     const g = list.filter(x => x.type === ty);
-    return `<tr><td>${ty}</td><td class="num">${g.length}</td><td class="num">${money(sum(g, x => x.amount))}</td><td class="l num" style="color:var(--green);font-weight:800">${money(sum(g, x => x.fee))}</td></tr>`;
+    return `<tr><td>${ty}</td><td class="num">${g.length}</td><td class="num">${money(sum(g, x => x.amount))}</td>
+      <td class="num">${money(sum(g, x => x.opFee))}</td><td class="num">${money(sum(g, x => x.clientFee))}</td>
+      <td class="l num" style="color:var(--green);font-weight:800">${money(sum(g, x => x.profit))}</td></tr>`;
   }).join('');
 
   const days = [];
@@ -712,9 +850,9 @@ function renderReports() {
     const d = new Date(Date.now() - i * 864e5);
     const k = dayKey(d);
     const g = DB.tx().filter(x => dayKey(x.ts) === k);
-    days.push({ k, label: DAYS[d.getDay()].replace('الإ', 'ال'), fee: sum(g, x => x.fee) });
+    days.push({ k, label: DAYS[d.getDay()].replace('الإ', 'ال'), profit: sum(g, x => x.profit) });
   }
-  const max = Math.max(1, ...days.map(d => d.fee));
+  const max = Math.max(1, ...days.map(d => Math.abs(d.profit)));
 
   return `
   <div class="sec" style="margin-top:16px"><h2>التقارير</h2></div>
@@ -725,21 +863,21 @@ function renderReports() {
 
   <div class="card">
     <div class="grid2" style="margin-top:0">
-      <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot g"></span>إجمالي المكسب</div><div class="v num" style="color:var(--green)">${money(t.fee)} <small>ج.م</small></div></div>
+      <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot g"></span>صافي المكسب</div><div class="v num" style="color:var(--green)">${money(t.profit)} <small>ج.م</small></div></div>
       <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot b"></span>عدد العمليات</div><div class="v num">${t.count}</div></div>
-      <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot b"></span>إجمالي التحويل</div><div class="v num">${money(t.inAmt)}</div></div>
-      <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot y"></span>إجمالي الاستلام</div><div class="v num">${money(t.outAmt)}</div></div>
+      <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot b"></span>عمولة المحل</div><div class="v num">${money(t.clientFee)}</div></div>
+      <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot y"></span>رسوم المشغّل</div><div class="v num">${money(t.opFee)}</div></div>
     </div>
     <table class="tbl">
-      <thead><tr><th>النوع</th><th>عدد</th><th>إجمالي (ج.م)</th><th style="text-align:left">المكسب (ج.م)</th></tr></thead>
+      <thead><tr><th>النوع</th><th>عدد</th><th>إجمالي</th><th>رسوم</th><th>عمولة</th><th style="text-align:left">الصافي</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   </div>
 
-  <div class="sec"><h2>مكسب آخر ٧ أيام</h2></div>
+  <div class="sec"><h2>صافي مكسب آخر ٧ أيام</h2></div>
   <div class="card">
     <div class="chart">
-      ${days.map(d => `<div class="bar"><b class="num">${d.fee ? money(d.fee) : ''}</b><i style="height:${Math.max(3, (d.fee / max) * 78)}%"></i><span>${d.label}</span></div>`).join('')}
+      ${days.map(d => `<div class="bar"><b class="num">${d.profit ? money(d.profit) : ''}</b><i style="height:${Math.max(3, (Math.abs(d.profit) / max) * 78)}%"></i><span>${d.label}</span></div>`).join('')}
     </div>
   </div>
 
@@ -748,21 +886,23 @@ function renderReports() {
     <button class="btn ghost" data-act="backup">${ic('save', 17)} نسخة احتياطية</button>
   </div>
   <div class="btns"><button class="btn ghost" data-act="restore">${ic('upload', 17)} استرجاع من نسخة</button></div>
-  <p class="note" style="margin-top:12px">ملف CSV بيفتح على Excel وأي برنامج حسابات، وفيه كل عملية بالتاريخ والمبلغ والعمولة.</p>`;
+  <p class="note" style="margin-top:12px">ملف CSV بيفتح على Excel وأي برنامج حسابات، وفيه المبلغ ورسوم المشغّل وعمولة المحل وصافي المكسب لكل عملية.</p>`;
 }
 
 /* ---------- شاشة الإعدادات ---------- */
+function ruleRowHtml(kind, ty) {
+  const s = DB.settings();
+  const r = (kind === 'client' ? s.client : s.rules)[ty];
+  const cls = ty === 'تحويل' ? 'out' : ty === 'استلام' ? 'in' : 'bill';
+  return `<div class="rule">
+    <div class="ic" style="background:var(--${cls === 'out' ? 'blue' : cls === 'in' ? 'green' : 'gold'}-soft)">${ic(TYPE_IC[ty], 17)}</div>
+    <div class="mid"><div class="t">${ty}</div><div class="s">${esc(ruleText(r))}</div></div>
+    <button class="edit" data-rule="${ty}" data-kind="${kind}">تعديل</button>
+  </div>`;
+}
+
 function renderSettings() {
   const s = DB.settings();
-  const ruleRow = ty => {
-    const r = s.rules[ty];
-    const cls = ty === 'تحويل' ? 'out' : ty === 'استلام' ? 'in' : 'bill';
-    return `<div class="rule">
-      <div class="ic" style="background:var(--${cls === 'out' ? 'blue' : cls === 'in' ? 'green' : 'gold'}-soft)">${ic(TYPE_IC[ty], 17)}</div>
-      <div class="mid"><div class="t">${ty}</div><div class="s">${esc(ruleText(r))}</div></div>
-      <button class="edit" data-rule="${ty}">تعديل</button>
-    </div>`;
-  };
   const serverBlock = DB.mode === 'server'
     ? `<div class="kv"><span>حالة الاتصال</span><b><span class="pill">متصل بالسيرفر</span></b></div>
        <div class="kv"><span>لينك استقبال الرسائل</span><b><code class="mono">${esc(location.origin)}/api/sms?key=${esc(s.apiKey)}</code></b></div>
@@ -775,15 +915,24 @@ function renderSettings() {
 
   <div class="card">
     <div class="field"><label>اسم المحل</label><input id="shopName" value="${esc(s.shop.name)}" placeholder="مثال: محل النور للموبايلات"></div>
-    <div class="field"><label>رقم محفظة فودافون كاش بتاعة المحل</label><input id="shopWallet" inputmode="numeric" value="${esc(s.shop.wallet)}" placeholder="01xxxxxxxxx">
+    <div class="field"><label>رقم محفظة الكاش بتاعة المحل</label><input id="shopWallet" inputmode="numeric" value="${esc(s.shop.wallet)}" placeholder="01xxxxxxxxx">
       <div class="hint">بنستخدمه عشان نتجاهل رقم المحل نفسه في الرسائل.</div></div>
     <div class="field"><label>رقم تليفون المحل (اختياري)</label><input id="shopPhone" inputmode="numeric" value="${esc(s.shop.phone)}" placeholder="01xxxxxxxxx"></div>
     <div class="btns"><button class="btn soft" data-act="save-shop">حفظ بيانات المحل</button></div>
   </div>
 
-  <div class="sec"><h2>قواعد العمولة</h2></div>
-  <div class="card">${TYPES.map(ruleRow).join('')}
-    <p class="hint">المكسب = العمولة اللي بتاخدها على كل عملية، حسب القاعدة اللي تحددها هنا.</p>
+  <div class="sec"><h2>العمولة اللي بتاخدها من العميل</h2></div>
+  <div class="card">${TYPES.map(ty => ruleRowHtml('client', ty)).join('')}
+    <p class="hint">دي الفلوس اللي بتتاخد من العميل على العملية. القيم الحالية مؤقتة — قولنا بتاخد كام بالظبط ونظبطها في ثانية.</p>
+  </div>
+
+  <div class="sec"><h2>رسوم المشغّل</h2></div>
+  <div class="card">${TYPES.map(ty => ruleRowHtml('rules', ty)).join('')}
+    <p class="hint">النظام بيقرا الرسوم من نص الرسالة لو مكتوبة. الشرائح دي بتستخدم بس لما الرسالة تيجي من غير رسوم.</p>
+  </div>
+
+  <div class="card flat">
+    <div class="kv"><span>صافي المكسب</span><b>العمولة اللي بتتاخد من العميل − رسوم المشغّل</b></div>
   </div>
 
   <div class="sec"><h2>الربط التلقائي</h2></div>
@@ -801,16 +950,16 @@ function renderSettings() {
     <div class="btns two" style="margin-top:10px"><button class="btn soft" data-act="demo">${ic('flask', 17)} بيانات تجريبية</button><button class="btn danger" data-act="clear">${ic('trash', 17)} مسح الكل</button></div>
   </div>
 
-  <p class="note" style="text-align:center;margin:18px 0 6px;color:var(--soft)">حساب الكاش · الإصدار 1.0</p>`;
+  <p class="note" style="text-align:center;margin:18px 0 6px;color:var(--soft)">حساب الكاش · الإصدار 1.1</p>`;
 }
 
 /* ---------- الشيتات ---------- */
-function sheetAdd(prefill, autoParsed) {
+function sheetAdd(prefill) {
   openSheet(`
     <h3>إضافة عملية</h3>
-    <div class="sub">الصق رسالة فودافون كاش زي ما هي، والسيستم يقراها لوحده.</div>
+    <div class="sub">الصق رسالة الكاش زي ما هي، والسيستم يقراها لوحده.</div>
     <div class="field">
-      <textarea id="smsText" placeholder="مثال: تم تحويل مبلغ 500 جنيه من محفظتك الي 01012345678. رصيدك الحالي 3200 جنيه">${esc(prefill || '')}</textarea>
+      <textarea id="smsText" placeholder="مثال: تم تحويل مبلغ 2000.00 ج.م الى رقم 01042054709 بنجاح. رسوم التحويل 10.00 جنيه. رصيد متبقي 375.51">${esc(prefill || '')}</textarea>
       <div class="hint">تقدر تعدّل أي خانة بعد ما نقراها.</div>
     </div>
     <div class="btns two">
@@ -828,63 +977,131 @@ let PARSED = null;
 function doParse(text) {
   const p = parseSMS(text);
   PARSED = p;
-  const rules = DB.settings().rules;
-  const fee = commissionFor(p.type, p.amount || 0, rules);
+  const s = DB.settings();
+  const fallbackOp = commissionFor(p.type, p.amount || 0, s.rules);
+  const opFee = p.opFee != null ? +p.opFee : fallbackOp;
+  const clientFee = commissionFor(p.type, p.amount || 0, s.client);
   const out = document.getElementById('parseOut');
   if (!out) return;
+  const feeNote = p.opFee != null ? 'مقروءة من الرسالة' : 'محسوبة من الشرائح (الرسالة مفيهاش رسوم)';
   out.innerHTML = `
     <div class="card flat" style="margin-top:14px">
-      <div class="kv"><span>النوع</span><b>${esc(p.type)}</b></div>
-      <div class="kv"><span>المبلغ</span><b class="num">${p.amount ? money(p.amount) + ' ج.م' : 'مش واضح'}</b></div>
       <div class="kv"><span>رقم الطرف التاني</span><b class="num">${p.phone ? `<bdi dir="ltr">${esc(phoneFmt(p.phone))}</bdi>` : '—'}</b></div>
-      ${p.balance != null ? `<div class="kv"><span>الرصيد في الرسالة</span><b class="num">${money(p.balance)} ج.م</b></div>` : ''}
-      <div class="kv"><span>العمولة المتوقعة</span><b class="num" style="color:var(--green)">${money(fee)} ج.م</b></div>
+      <div class="kv"><span>الرصيد في الرسالة</span><b class="num">${p.balance != null ? money(p.balance) + ' ج.م' : '—'}</b></div>
+      <div class="kv"><span>الكاش باك</span><b class="num">${p.cashback != null ? money(p.cashback) + ' ج.م' : '—'}</b></div>
     </div>
     ${p.notes.length ? `<div class="banner">${ic('info', 15)}<div>${p.notes.map(esc).join('<br>')}</div></div>` : ''}
-    <div class="field"><label>المبلغ (لو محتاج تعديل)</label><input id="fAmount" inputmode="decimal" value="${p.amount || ''}"></div>
-    <div class="field"><label>النوع</label>
-      <select id="fType">${TYPES.map(t => `<option ${t === p.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
+    <div class="grid2">
+      <div class="field" style="margin-top:0"><label>المبلغ</label><input id="fAmount" inputmode="decimal" value="${p.amount || ''}"></div>
+      <div class="field" style="margin-top:0"><label>النوع</label>
+        <select id="fType">${TYPES.map(t => `<option ${t === p.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      </div>
+      <div class="field" style="margin-top:0"><label>رسوم المشغّل</label><input id="fOpFee" inputmode="decimal" value="${opFee}"></div>
+      <div class="field" style="margin-top:0"><label>عمولة المحل</label><input id="fClientFee" inputmode="decimal" value="${clientFee}"></div>
+    </div>
+    <div class="hint" style="margin-top:2px">${feeNote}</div>
+    <div class="card flat" style="margin-top:12px;display:flex;justify-content:space-between;align-items:center">
+      <span style="font-size:13px;color:var(--muted)">صافي المكسب</span>
+      <b class="num" id="fProfit" style="font-size:19px;color:var(--green)">${money(clientFee - opFee)} ج.م</b>
     </div>
     <div class="btns"><button class="btn primary" data-act="save-tx">${ic('check', 18)} احفظ العملية</button></div>
     <div class="btns"><button class="btn ghost" data-act="close-sheet">إلغاء</button></div>`;
+
+  const recalc = () => {
+    const op = parseFloat(document.getElementById('fOpFee').value) || 0;
+    const cl = parseFloat(document.getElementById('fClientFee').value) || 0;
+    document.getElementById('fProfit').textContent = money(cl - op) + ' ج.م';
+  };
+  document.getElementById('fOpFee').addEventListener('input', recalc);
+  document.getElementById('fClientFee').addEventListener('input', recalc);
 }
 
-function sheetRule(ty) {
-  const r = DB.settings().rules[ty];
+function sheetRule(kind, ty) {
+  const s = DB.settings();
+  const r = (kind === 'client' ? s.client : s.rules)[ty] || { mode: 'fixed', value: 0 };
+  const mode = r.mode || 'fixed';
+  const title = kind === 'client' ? `عمولة المحل من العميل — ${ty}` : `رسوم المشغّل — ${ty}`;
+  const sub = kind === 'client'
+    ? 'الفلوس اللي بتتاخد من العميل على العملية دي.'
+    : 'بتتقرا من الرسالة، والقاعدة دي بديل لما الرسالة تيجي من غير رسوم.';
   openSheet(`
-    <h3>عمولة ${ty}</h3>
-    <div class="sub">حدد بتاخد كام على كل عملية ${ty}.</div>
+    <h3>${title}</h3>
+    <div class="sub">${sub}</div>
     <div class="field"><label>طريقة الحساب</label>
       <div class="seg" id="modeSeg">
-        <button data-mode="percent" class="${r.mode === 'percent' ? 'on' : ''}">نسبة %</button>
-        <button data-mode="fixed" class="${r.mode === 'fixed' ? 'on' : ''}">مبلغ ثابت</button>
+        <button data-mode="tiers" class="${mode === 'tiers' ? 'on' : ''}">شرائح</button>
+        <button data-mode="percent" class="${mode === 'percent' ? 'on' : ''}">نسبة %</button>
+        <button data-mode="fixed" class="${mode === 'fixed' ? 'on' : ''}">مبلغ ثابت</button>
       </div>
     </div>
-    <div class="field"><label id="valLbl">${r.mode === 'percent' ? 'النسبة (%)' : 'المبلغ (ج.م)'}</label>
-      <input id="rVal" inputmode="decimal" value="${r.value}"></div>
-    <div class="field"><label>أقل عمولة (اختياري)</label><input id="rMin" inputmode="decimal" value="${r.min || ''}" placeholder="0"></div>
-    <div class="field"><label>أقصى عمولة (اختياري)</label><input id="rMax" inputmode="decimal" value="${r.max || ''}" placeholder="بدون حد"></div>
-    <div class="btns"><button class="btn primary" data-act="save-rule" data-type="${ty}">حفظ القاعدة</button></div>
+    <div id="paneSimple" class="${mode === 'tiers' ? 'hide' : ''}">
+      <div class="field"><label id="valLbl">${mode === 'percent' ? 'النسبة (%)' : 'المبلغ (ج.م)'}</label>
+        <input id="rVal" inputmode="decimal" value="${mode === 'percent' ? r.value : (r.value || '')}"></div>
+      <div class="field"><label>أقل قيمة (اختياري)</label><input id="rMin" inputmode="decimal" value="${r.min || ''}" placeholder="0"></div>
+      <div class="field"><label>أقصى قيمة (اختياري)</label><input id="rMax" inputmode="decimal" value="${r.max || ''}" placeholder="بدون حد"></div>
+    </div>
+    <div id="paneTiers" class="${mode === 'tiers' ? '' : 'hide'}">
+      <div class="hint" style="margin-bottom:8px">كل شريحة: لحد مبلغ كام، والعمولة كام. آخر شريحة سيب «حتى مبلغ» فاضي = أعلى من كل اللي قبلها.</div>
+      <div class="tierhead"><span>حتى مبلغ (ج.م)</span><span>العمولة (ج.م)</span><span></span></div>
+      <div id="tierRows"></div>
+      <button class="btn ghost sm" data-act="add-tier">+ شريحة</button>
+    </div>
+    <div class="btns"><button class="btn primary" data-act="save-rule" data-type="${ty}" data-kind="${kind}">حفظ القاعدة</button></div>
     <div class="btns"><button class="btn ghost" data-act="close-sheet">إلغاء</button></div>
   `);
+  const fallback = kind === 'client' ? CLIENT_TIERS : DEFAULT_TIERS;
+  drawTiers(mode === 'tiers' && r.tiers && r.tiers.length ? r.tiers : fallback);
   document.getElementById('modeSeg').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     [...document.querySelectorAll('#modeSeg button')].forEach(x => x.classList.toggle('on', x === b));
-    document.getElementById('valLbl').textContent = b.dataset.mode === 'percent' ? 'النسبة (%)' : 'المبلغ (ج.م)';
+    const m = b.dataset.mode;
+    document.getElementById('paneSimple').classList.toggle('hide', m === 'tiers');
+    document.getElementById('paneTiers').classList.toggle('hide', m !== 'tiers');
+    document.getElementById('valLbl').textContent = m === 'percent' ? 'النسبة (%)' : 'المبلغ (ج.م)';
   });
+}
+
+function tierRowHtml(t) {
+  return `<div class="tier">
+    <input class="tUpTo" inputmode="decimal" placeholder="بلا حد" value="${t.upTo == null ? '' : t.upTo}">
+    <input class="tFee" inputmode="decimal" value="${t.fee == null ? '' : t.fee}">
+    <button class="del" data-act="del-tier" aria-label="حذف الشريحة">✕</button>
+  </div>`;
+}
+
+function drawTiers(list) {
+  const box = document.getElementById('tierRows');
+  if (!box) return;
+  box.innerHTML = (list && list.length ? list : DEFAULT_TIERS).map(tierRowHtml).join('');
+}
+
+function readTiers() {
+  let list = [...document.querySelectorAll('#tierRows .tier')].map(row => {
+    const up = row.querySelector('.tUpTo').value.trim();
+    return { upTo: up === '' ? null : parseFloat(up), fee: parseFloat(row.querySelector('.tFee').value) || 0 };
+  }).filter(t => t.upTo == null || !isNaN(t.upTo));
+  list.sort((a, b) => (a.upTo == null ? Infinity : a.upTo) - (b.upTo == null ? Infinity : b.upTo));
+  const open = list.filter(t => t.upTo == null);
+  list = list.filter(t => t.upTo != null);
+  if (open.length) list.push(open[open.length - 1]);
+  return list;
 }
 
 function sheetTx(id) {
   const t = DB.tx().find(x => x.id === id);
   if (!t) return;
+  const src = t.feeSource === 'sms' ? 'مقروءة من الرسالة' : t.feeSource === 'tiers' ? 'محسوبة من الشرائح' : 'متكتبة يدوي';
   openSheet(`
     <h3>${esc(t.type)} · ${money(t.amount)} ج.م</h3>
     <div class="sub">${dayLabel(dayKey(t.ts))} · ${timeStr(t.ts)}</div>
     <div class="card flat">
       <div class="kv"><span>الاتجاه</span><b>${t.dir === 'in' ? 'داخل المحفظة' : 'خارج المحفظة'}</b></div>
-      <div class="kv"><span>العمولة / المكسب</span><b class="num" style="color:var(--green)">${money(t.fee)} ج.م</b></div>
+      <div class="kv"><span>رسوم المشغّل</span><b class="num">${money(t.opFee)} ج.م <span style="font-size:11px;color:var(--soft)">(${src})</span></b></div>
+      <div class="kv"><span>عمولة المحل من العميل</span><b class="num">${money(t.clientFee)} ج.م</b></div>
+      <div class="kv"><span>صافي المكسب</span><b class="num" style="color:var(--green)">${money(t.profit)} ج.م</b></div>
       <div class="kv"><span>رقم الطرف التاني</span><b class="num">${t.phone ? `<bdi dir="ltr">${esc(phoneFmt(t.phone))}</bdi>` : '—'}</b></div>
       ${t.balance != null ? `<div class="kv"><span>الرصيد وقتها</span><b class="num">${money(t.balance)} ج.م</b></div>` : ''}
+      ${t.cashback != null ? `<div class="kv"><span>كاش باك</span><b class="num">${money(t.cashback)} ج.م</b></div>` : ''}
       <div class="kv"><span>المصدر</span><b>${t.source === 'demo' ? 'بيانات تجريبية' : t.source === 'webhook' ? 'رسالة تلقائية' : 'إضافة يدوية'}</b></div>
     </div>
     ${t.raw ? `<div class="field"><label>نص الرسالة</label><div class="card flat" style="font-size:12.5px;line-height:1.9">${esc(t.raw)}</div></div>` : ''}
@@ -898,20 +1115,20 @@ function sheetHelp() {
   const body = server ? `
     <ul class="steps">
       <li>نزّل تطبيق <b>SMS Forwarder</b> من جوجل بلاي على موبايل المحل.</li>
-      <li>افتح التطبيق ← <b>Add rule</b> ← اختار <b>SMS</b>، وفي شرط المُرسل اكتب <b>VodafoneCash</b>.</li>
+      <li>افتح التطبيق ← <b>Add rule</b> ← اختار <b>SMS</b>، وفي شرط المُرسل اكتب اسم المُرسل (مثال: <b>VodafoneCash</b> أو <b>Etisalat</b>).</li>
       <li>في خانة الهدف اختار <b>Webhook / URL</b> والصق اللينك اللي في الإعدادات — وكده كل رسالة تتحوّل تلقائي.</li>
     </ul>
     <div class="banner">${ic('info', 15)}<div>لو التطبيق طلب صلاحية قراءة الرسائل، اسمح له — من غيرها مش هيشوف الرسايل.</div></div>`
     : `
     <ul class="steps">
-      <li>افتح <b>ضيف عملية من رسالة</b> والصق نص رسالة فودافون كاش — السيستم يقراها لوحده في ثانية.</li>
-      <li>راجع المبلغ والنوع واضغط <b>احفظ العملية</b>.</li>
+      <li>افتح <b>ضيف عملية من رسالة</b> والصق نص رسالة الكاش — السيستم يقراها لوحده في ثانية.</li>
+      <li>راجع المبلغ والرسوم والعمولة واضغط <b>احفظ العملية</b>.</li>
       <li>لو عايزها <b>تلقائية 100%</b> من غير لصق: النسخة دي بتتركّب على استضافة، وأول ما يبقى ليها لينك، لينك استقبال الرسايل بيظهر هنا وتظبطه في تطبيق <b>SMS Forwarder</b> في دقيقة.</li>
     </ul>
     <div class="banner">${ic('info', 15)}<div>النسخة اللي معاك دلوقتي بتحفظ على الموبايل نفسه — وتقدر تصدّر نسخة احتياطية في أي وقت من التقارير.</div></div>`;
   openSheet(`
     <h3>${server ? 'الربط التلقائي في ٣ خطوات' : 'تسجيل العمليات'}</h3>
-    <div class="sub">${server ? 'كل رسالة فودافون كاش تدخل لوحدها من غير ما تفتح حاجة.' : 'أسرع طريقة دلوقتي، وإزاي نخليها تلقائية بعدين.'}</div>
+    <div class="sub">${server ? 'كل رسالة كاش تدخل لوحدها من غير ما تفتح حاجة.' : 'أسرع طريقة دلوقتي، وإزاي نخليها تلقائية بعدين.'}</div>
     ${body}
     <div class="btns"><button class="btn ghost" data-act="close-sheet">تمام</button></div>
   `);
@@ -956,7 +1173,7 @@ view().addEventListener('click', async e => {
 
   if (el.dataset.filter) { UI.opFilter = el.dataset.filter; render(); return; }
   if (el.dataset.range) { UI.range = el.dataset.range; render(); return; }
-  if (el.dataset.rule) { sheetRule(el.dataset.rule); return; }
+  if (el.dataset.rule) { sheetRule(el.dataset.kind || 'rules', el.dataset.rule); return; }
   if (el.dataset.tx && !act) { sheetTx(el.dataset.tx); return; }
 
   if (act === 'add') { sheetAdd(''); return; }
@@ -984,8 +1201,7 @@ view().addEventListener('click', async e => {
       const r = new FileReader();
       r.onload = async () => {
         try {
-          const j = JSON.parse(r.result);
-          const st = normalizeState(j);
+          const st = normalizeState(JSON.parse(r.result));
           DB.data.tx = st.tx; DB.data.settings = st.settings;
           await DB.save(); render(); toast('اترجعت البيانات (' + st.tx.length + ' عملية)');
         } catch (err) { toast('الملف مش صحيح'); }
@@ -1025,9 +1241,9 @@ document.getElementById('sheet').addEventListener('click', async e => {
   if (act === 'parse') { doParse(document.getElementById('smsText').value); return; }
   if (act === 'sample') {
     const s = [
-      'تم تحويل مبلغ 500 جنيه من محفظتك الي 01012345678. رصيدك الحالي 3200 جنيه',
-      'تم استلام مبلغ 1250 جنيه من 01198765432 الي محفظتك. رصيدك الحالي 4450 جنيه',
-      'تم دفع فاتورة كهرباء بمبلغ 180 جنيه. رصيدك الحالي 4270 جنيه'
+      'تم تحويل مبلغ 2000.00 ج.م الى رقم 01042054709 بنجاح. رسوم التحويل 10.00 جنيه. رصيد متبقي 375.51 ... ورصيد الكاش باك 0.00. خبر يثبت من etisalat money',
+      'تم استلام مبلغ 1250.00 جنيه من 01198765432 الي محفظتك. رسوم الاستلام 10.00 جنيه. رصيدك الحالي 4450.00 جنيه',
+      'تم تحويل مبلغ 500.00 ج.م الى رقم 01234567890 بنجاح. رسوم التحويل 0.00 جنيه. رصيد متبقي 3210.00 جنيه'
     ][Math.floor(Math.random() * 3)];
     document.getElementById('smsText').value = s;
     doParse(s); return;
@@ -1036,27 +1252,56 @@ document.getElementById('sheet').addEventListener('click', async e => {
     const amount = parseFloat(document.getElementById('fAmount').value) || (PARSED && PARSED.amount) || 0;
     const type = document.getElementById('fType').value;
     if (!amount) { toast('اكتب المبلغ الأول'); return; }
-    const fee = commissionFor(type, amount, DB.settings().rules);
-    await DB.addTx({
-      ts: new Date().toISOString(), type, amount, fee,
-      dir: type === 'تحويل' ? 'out' : 'in',
-      phone: (PARSED && PARSED.phone) || '', balance: PARSED ? PARSED.balance : null,
-      raw: document.getElementById('smsText').value.trim(), source: 'manual'
+    const opFee = parseFloat(document.getElementById('fOpFee').value);
+    const clientFee = parseFloat(document.getElementById('fClientFee').value);
+    const tx = buildTx(PARSED || {}, {
+      type, amount,
+      opFee: isNaN(opFee) ? null : opFee,
+      clientFee: isNaN(clientFee) ? null : clientFee,
+      raw: document.getElementById('smsText').value.trim(),
+      source: 'manual'
     });
+    await DB.addTx(tx);
     closeSheet(); UI.tab = 'today'; render();
-    toast('اتسجلت العملية · مكسب ' + money(fee) + ' ج.م'); return;
+    toast('اتسجلت العملية · صافي ' + money(tx.profit) + ' ج.م'); return;
+  }
+  if (act === 'add-tier') {
+    const box = document.getElementById('tierRows');
+    if (!box) return;
+    const rows = [...box.querySelectorAll('.tier')];
+    const last = rows[rows.length - 1];
+    const lastOpen = last && last.querySelector('.tUpTo').value.trim() === '';
+    const html = tierRowHtml({ upTo: '', fee: 0 });
+    if (lastOpen) last.insertAdjacentHTML('beforebegin', html);
+    else box.insertAdjacentHTML('beforeend', html);
+    return;
+  }
+  if (act === 'del-tier') {
+    const row = el.closest('.tier');
+    if (document.querySelectorAll('#tierRows .tier').length > 1) row.remove();
+    else toast('لازم شريحة واحدة على الأقل');
+    return;
   }
   if (act === 'save-rule') {
     const ty = el.dataset.type;
+    const kind = el.dataset.kind || 'rules';
     const s = DB.settings();
+    const bag = kind === 'client' ? s.client : s.rules;
     const mode = document.querySelector('#modeSeg button.on').dataset.mode;
-    s.rules[ty] = {
-      mode,
-      value: parseFloat(document.getElementById('rVal').value) || 0,
-      min: parseFloat(document.getElementById('rMin').value) || 0,
-      max: parseFloat(document.getElementById('rMax').value) || 0
-    };
-    await DB.saveSettings(s); closeSheet(); render(); toast('اتحفظت قاعدة العمولة'); return;
+    if (mode === 'tiers') {
+      const list = readTiers();
+      if (!list.length) { toast('ضيف شريحة واحدة على الأقل'); return; }
+      bag[ty] = { mode: 'tiers', tiers: list, value: 0, min: 0, max: 0 };
+    } else {
+      bag[ty] = {
+        mode,
+        value: parseFloat(document.getElementById('rVal').value) || 0,
+        min: parseFloat(document.getElementById('rMin').value) || 0,
+        max: parseFloat(document.getElementById('rMax').value) || 0
+      };
+    }
+    s.rulesVersion = RULES_VERSION;
+    await DB.saveSettings(s); closeSheet(); render(); toast('اتحفظت القاعدة'); return;
   }
   if (act === 'del-tx') {
     if (!confirm('تحذف العملية دي؟')) return;
@@ -1072,14 +1317,11 @@ function ingestFromURL() {
   if (!txt) return;
   const p = parseSMS(txt);
   if (p.amount && p.confidence >= 0.6) {
-    const fee = commissionFor(p.type, p.amount, DB.settings().rules);
-    DB.addTx({
-      ts: new Date().toISOString(), type: p.type, amount: p.amount, fee, dir: p.dir,
-      phone: p.phone, balance: p.balance, raw: txt, source: 'webhook'
-    }).then(() => {
+    const tx = buildTx(p, { raw: txt, source: 'webhook' });
+    DB.addTx(tx).then(() => {
       history.replaceState({}, '', location.pathname);
       UI.tab = 'today'; render();
-      toast('اتسجلت عملية ' + money(p.amount) + ' ج.م · مكسب ' + money(fee));
+      toast('اتسجلت عملية ' + money(p.amount) + ' ج.م · صافي ' + money(tx.profit));
     });
   } else {
     sheetAdd(txt);
