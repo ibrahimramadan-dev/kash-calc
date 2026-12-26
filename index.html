@@ -194,6 +194,10 @@ ul.steps li::marker{color:var(--green);font-weight:800}
 .tier input{border:1.5px solid var(--line);border-radius:11px;padding:9px 10px;font-size:14px;outline:0;width:100%;background:#fff;text-align:center}
 .tier input:focus{border-color:#9CD3B4;box-shadow:0 0 0 4px rgba(15,169,88,.08)}
 .tier .del{width:34px;height:36px;border-radius:10px;background:var(--red-soft);color:#B42318;font-size:13px;font-weight:800}
+.tx .t3{font-size:11px;color:var(--soft);margin-top:3px}
+.sum3{margin-top:12px;border-top:1px solid var(--line);padding-top:8px}
+.sum3>div{display:flex;justify-content:space-between;align-items:center;padding:6px 0;font-size:13px;color:var(--muted);font-weight:600}
+.sum3 b{font-size:14.5px;color:var(--ink)}
 </style>
 </head>
 <body>
@@ -255,7 +259,7 @@ const CLIENT_RECEIVE_TIERS = [
   { upTo: 1000, fee: 10 },
   { upTo: null, fee: 15 }
 ];
-const RULES_VERSION = 5;
+const RULES_VERSION = 6;
 
 const tiers = t => JSON.parse(JSON.stringify(t));
 
@@ -263,9 +267,9 @@ const DEFAULT_SETTINGS = {
   shop: { name: 'محل الموبايلات', wallet: '', phone: '' },
   // رسوم المشغّل: بتتقرا من الرسالة، والشرائح دي بديل لما الرسالة مفيهاش رسوم
   rules: {
-    'تحويل': { mode: 'percent', value: 0.5, min: 0, max: 15 },
+    'تحويل': { mode: 'fixed', value: 0, min: 0, max: 0 },
     'استلام': { mode: 'fixed', value: 0, min: 0, max: 0 },
-    'فاتورة': { mode: 'percent', value: 0.5, min: 0, max: 0 }
+    'فاتورة': { mode: 'fixed', value: 0, min: 0, max: 0 }
   },
   // العمولة اللي بتتاخد من العميل
   client: {
@@ -354,8 +358,9 @@ function normalizeState(s) {
     if (s.settings.rulesVersion) out.settings.rulesVersion = s.settings.rulesVersion;
   }
   if (!(out.settings.rulesVersion >= RULES_VERSION)) {
-    out.settings.rules['تحويل'] = { mode: 'percent', value: 0.5, min: 0, max: 15 };
+    out.settings.rules['تحويل'] = { mode: 'fixed', value: 0, min: 0, max: 0 };
     out.settings.rules['استلام'] = { mode: 'fixed', value: 0, min: 0, max: 0 };
+    out.settings.rules['فاتورة'] = { mode: 'fixed', value: 0, min: 0, max: 0 };
     out.settings.client['تحويل'] = { mode: 'percent', value: 1, min: 0, max: 0 };
     out.settings.client['استلام'] = { mode: 'tiers', tiers: tiers(CLIENT_RECEIVE_TIERS), value: 0, min: 0, max: 0 };
     out.settings.rulesVersion = RULES_VERSION;
@@ -512,10 +517,9 @@ function buildTx(parsed, opts) {
   const type = opts.type || parsed.type || 'تحويل';
   const amount = opts.amount != null ? +opts.amount : (+parsed.amount || 0);
   const opFeeFromSms = parsed.opFee != null && parsed.opFee !== '';
-  // الاستلام مفيش عليه رسوم من المشغّل — المكسب = العمولة كاملة
+  // الرسوم من الرسالة بس. مفيش رسوم في الرسالة = صفر (والاستلام عمره ما عليه رسوم)
   const opFee = type === 'استلام' ? 0
-    : (opts.opFee != null ? +opts.opFee
-      : (opFeeFromSms ? +parsed.opFee : commissionFor(type, amount, s.rules)));
+    : (opts.opFee != null ? +opts.opFee : (opFeeFromSms ? +parsed.opFee : 0));
   const clientFee = opts.clientFee != null ? +opts.clientFee : commissionFor(type, amount, s.client);
   const phone = opts.phone != null ? opts.phone : (parsed.phone || '');
   return {
@@ -526,7 +530,7 @@ function buildTx(parsed, opts) {
     opFee: r2(opFee),
     clientFee: r2(clientFee),
     profit: r2(clientFee - opFee),
-    feeSource: type === 'استلام' ? 'none' : (opts.opFee != null ? 'manual' : (opFeeFromSms ? 'sms' : 'rule')),
+    feeSource: type === 'استلام' ? 'none' : (opFeeFromSms ? 'sms' : (opts.opFee != null ? 'manual' : 'none')),
     cashback: parsed.cashback == null ? null : +parsed.cashback,
     balance: parsed.balance == null ? null : +parsed.balance,
     phone,
@@ -651,9 +655,8 @@ function makeDemoTx(settings) {
         ? Math.round((60 + rnd() * 420) / 5) * 5
         : Math.round((150 + rnd() * 4850) / 10) * 10;
       const dir = type === 'تحويل' ? 'out' : 'in';
-      const promo = type !== 'فاتورة' && rnd() < 0.18; // تحويلة علينا: مفيش رسوم
-      const opFee = type === 'فاتورة' ? commissionFor(type, amount, settings.rules)
-        : (promo ? 0 : commissionFor(type, amount, settings.rules));
+      const promo = type !== 'فاتورة' && rnd() < 0.18; // رسالة من غير سطر رسوم
+      const opFee = type === 'تحويل' && !promo ? Math.min(15, Math.round(amount * 0.005 * 100) / 100) : 0;
       const clientFee = commissionFor(type, amount, settings.client);
       balance = Math.max(400, balance + (dir === 'in' ? amount : -amount));
       const phone = DEMO_NAMES[Math.floor(rnd() * DEMO_NAMES.length)];
@@ -670,14 +673,14 @@ function makeDemoTx(settings) {
         }
       }
       const raw = type === 'تحويل'
-        ? `تم تحويل مبلغ ${amount}.00 ج.م الى رقم ${phone} بنجاح. رسوم التحويل ${opFee}.00 جنيه. رصيد متبقي ${Math.round(balance)}.00 ... ورصيد الكاش باك 0.00. خبر يثبت من etisalat money`
+        ? `تم تحويل مبلغ ${amount}.00 ج.م الى رقم ${phone} بنجاح.${promo ? '' : ` رسوم التحويل ${opFee}.00 جنيه.`} رصيد متبقي ${Math.round(balance)}.00 جنيه. ورصيد الكاش باك 0.00. خبر يثبت من etisalat money`
         : type === 'استلام'
           ? `تم استلام مبلغ ${amount}.00 جنيه من ${phone} الي محفظتك. رصيدك الحالي ${Math.round(balance)}.00 جنيه`
-          : `تم دفع فاتورة بمبلغ ${amount}.00 جنيه. رسوم الخدمة ${opFee}.00 جنيه. رصيدك الحالي ${Math.round(balance)}.00 جنيه`;
+          : `تم دفع فاتورة بمبلغ ${amount}.00 جنيه. رصيدك الحالي ${Math.round(balance)}.00 جنيه`;
       out.push({
         id: 'demo_' + day.d + '_' + i, ts: d.toISOString(), type, dir,
         amount: r2(amount), opFee: r2(opFee), clientFee: r2(clientFee), profit: r2(clientFee - opFee),
-        feeSource: promo ? 'sms' : 'sms', cashback: 0, balance: Math.round(balance),
+        feeSource: type === 'استلام' ? 'none' : (promo ? 'none' : 'sms'), cashback: 0, balance: Math.round(balance),
         phone, source: 'demo', raw
       });
     }
@@ -689,7 +692,7 @@ function makeDemoTx(settings) {
    تصدير CSV
    ============================================================ */
 function toCSV(rows) {
-  const head = ['التاريخ', 'الوقت', 'النوع', 'الاتجاه', 'المبلغ', 'رسوم المشغّل', 'عمولة المحل', 'صافي المكسب', 'رقم الطرف التاني', 'الشبكة', 'نوع الرسوم', 'الرصيد', 'الكاش باك', 'المصدر', 'نص الرسالة'];
+  const head = ['التاريخ', 'الوقت', 'النوع', 'الاتجاه', 'المبلغ', 'خصم الرسالة', 'عمولة المحل', 'صافي المكسب', 'رقم الطرف التاني', 'الشبكة', 'الرسوم من الرسالة؟', 'الرصيد', 'الكاش باك', 'المصدر', 'نص الرسالة'];
   const lines = [head.join(',')];
   for (const t of rows) {
     const d = new Date(t.ts);
@@ -697,7 +700,7 @@ function toCSV(rows) {
       dayKey(d), timeStr(t.ts), t.type, t.dir === 'in' ? 'داخل' : 'خارج',
       t.amount, t.opFee, t.clientFee, t.profit, t.phone || '',
       t.net || networkOf(t.phone),
-      t.feeSource === 'sms' ? 'مقروءة من الرسالة' : t.feeSource === 'none' ? 'مفيش رسوم' : t.feeSource === 'manual' ? 'يدوي' : 'تقديرية',
+      t.feeSource === 'sms' ? 'أيوه' : t.feeSource === 'manual' ? 'متكتبة يدوي' : 'لأ — مفيش رسوم في الرسالة',
       t.balance == null ? '' : t.balance, t.cashback == null ? '' : t.cashback,
       t.source === 'demo' ? 'تجريبي' : t.source === 'webhook' ? 'رسالة' : 'يدوي',
       (t.raw || '').replace(/\s+/g, ' ')
@@ -769,8 +772,9 @@ function txRow(t) {
   return `<div class="tx" data-tx="${esc(t.id)}">
     <div class="ic ${cls}">${ic(TYPE_IC[t.type], 18)}</div>
     <div class="mid">
-      <div class="t1">${esc(t.type)} <em>${dirTxt}</em>${t.feeSource === 'rule' ? '<span class="est">تقديري</span>' : ''}</div>
-      <div class="t2">${t.phone ? `<bdi dir="ltr">${esc(phoneFmt(t.phone))}</bdi>` : 'من غير رقم'}${t.net ? ` · ${esc(t.net)}` : ''} · ${timeStr(t.ts)}${t.source === 'demo' ? ' · تجريبي' : ''}</div>
+      <div class="t1">${esc(t.type)} <em>${dirTxt}</em></div>
+      <div class="t2">${t.phone ? `<bdi dir="ltr">${esc(phoneFmt(t.phone))}</bdi>` : 'من غير رقم'}${t.net ? ` · ${esc(t.net)}` : ''} · ${timeStr(t.ts)}</div>
+      <div class="t3">خصم ${money(t.opFee)} · عمولة ${money(t.clientFee)}${t.source === 'demo' ? ' · تجريبي' : ''}</div>
     </div>
     <div class="end">
       <div class="amt num">${money(t.amount)} <span style="font-size:11px;font-weight:600;color:var(--muted)">ج.م</span></div>
@@ -796,7 +800,7 @@ function renderToday() {
     <div class="row3">
       <div><b class="num">${t.count}</b><i>عمليات</i></div>
       <div><b class="num">${money(t.clientFee)}</b><i>عمولة المحل</i></div>
-      <div><b class="num">${money(t.opFee)}</b><i>رسوم المشغّل</i></div>
+      <div><b class="num">${money(t.opFee)}</b><i>خصم الرسالة</i></div>
     </div>
   </div>
 
@@ -816,8 +820,8 @@ function renderToday() {
   <div class="card flat">
     <div class="kv"><span>طريقة الحفظ</span><b>${DB.mode === 'server' ? 'على السيرفر — متاح من أي موبايل' : 'على الموبايل ده'}</b></div>
     <div class="kv"><span>عمولة المحل من العميل</span><b>${esc(ruleShort(s.client['تحويل']))}</b></div>
-    <div class="kv"><span>رسوم المشغّل (لو الرسالة مفيهاش)</span><b>${esc(ruleShort(s.rules['تحويل']))}</b></div>
-    <div class="kv"><span>المكسب</span><b>العمولة − الرسوم</b></div>
+    <div class="kv"><span>الرسوم</span><b>بتتقرا من الرسالة نفسها</b></div>
+    <div class="kv"><span>مكسبك الصافي</span><b>عمولتك − اللي الرسالة خصمته</b></div>
   </div>`;
 }
 
@@ -826,7 +830,7 @@ function renderOps() {
   let list = DB.tx();
   if (UI.opFilter !== 'all') list = list.filter(t => t.type === UI.opFilter);
   if (UI.opNet !== 'all') list = list.filter(t => (t.net || networkOf(t.phone)) === UI.opNet);
-  if (UI.opKind !== 'all') list = list.filter(t => (UI.opKind === 'est' ? t.feeSource === 'rule' : t.feeSource === 'sms'));
+  if (UI.opKind !== 'all') list = list.filter(t => (UI.opKind === 'fee' ? t.opFee > 0 : t.opFee <= 0));
   if (UI.opQuery) {
     const q = normalizeText(UI.opQuery);
     list = list.filter(t => normalizeText(t.phone).includes(q) || normalizeText(t.raw).includes(q) || String(t.amount).includes(q));
@@ -854,7 +858,7 @@ function renderOps() {
       `<button class="chip ${UI.opNet === v ? 'on' : ''}" data-netfilter="${v}">${l}</button>`).join('')}
   </div>
   <div class="chips">
-    ${[['all', 'كل الرسوم'], ['sms', 'رسوم مقروءة'], ['est', 'رسوم تقديرية']].map(([v, l]) =>
+    ${[['all', 'كل الرسوم'], ['fee', 'فيه رسوم'], ['nofee', 'مفيش رسوم']].map(([v, l]) =>
       `<button class="chip ${UI.opKind === v ? 'on' : ''}" data-kindfilter="${v}">${l}</button>`).join('')}
   </div>
   <div class="search">${ic('search', 18)}<input id="opSearch" placeholder="دوّر برقم أو مبلغ" value="${esc(UI.opQuery)}"></div>
@@ -893,10 +897,15 @@ function renderReports() {
       <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot g"></span>صافي المكسب</div><div class="v num" style="color:var(--green)">${money(t.profit)} <small>ج.م</small></div></div>
       <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot b"></span>عدد العمليات</div><div class="v num">${t.count}</div></div>
       <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot b"></span>عمولة المحل</div><div class="v num">${money(t.clientFee)}</div></div>
-      <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot y"></span>رسوم المشغّل</div><div class="v num">${money(t.opFee)}</div></div>
+      <div class="stat" style="box-shadow:none;background:#F9FAFB"><div class="k"><span class="dot y"></span>خصم الرسالة</div><div class="v num">${money(t.opFee)}</div></div>
+    </div>
+    <div class="sum3">
+      <div><span>الرسالة خصمت منك</span><b class="num">${money(t.opFee)} ج.م</b></div>
+      <div><span>عمولتك من الزبون</span><b class="num">${money(t.clientFee)} ج.م</b></div>
+      <div><span>مكسبك الصافي</span><b class="num" style="color:var(--green)">${money(t.profit)} ج.م</b></div>
     </div>
     <table class="tbl">
-      <thead><tr><th>النوع</th><th>عدد</th><th>إجمالي</th><th>رسوم</th><th>عمولة</th><th style="text-align:left">الصافي</th></tr></thead>
+      <thead><tr><th>النوع</th><th>عدد</th><th>إجمالي</th><th>خصم</th><th>عمولة</th><th style="text-align:left">الصافي</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   </div>
@@ -950,16 +959,12 @@ function renderSettings() {
 
   <div class="sec"><h2>العمولة اللي بتاخدها من العميل</h2></div>
   <div class="card">${TYPES.map(ty => ruleRowHtml('client', ty)).join('')}
-    <p class="hint">دي الفلوس اللي بتتاخد من العميل على العملية. المكسب = العمولة دي ناقص رسوم المشغّل.</p>
-  </div>
-
-  <div class="sec"><h2>رسوم المشغّل</h2></div>
-  <div class="card">${TYPES.map(ty => ruleRowHtml('rules', ty)).join('')}
-    <p class="hint">الرسوم بتتقرا من نص الرسالة لو مكتوبة. ولو مش مكتوبة: التحويل 0.5% بحد أقصى 15 ج.م، والاستلام مفيش عليه رسوم خالص.</p>
+    <p class="hint">دي الفلوس اللي بتتاخد من العميل على العملية. مكسبك = العمولة دي ناقص اللي الرسالة خصمته.</p>
   </div>
 
   <div class="card flat">
-    <div class="kv"><span>صافي المكسب</span><b>العمولة اللي بتتاخد من العميل − رسوم المشغّل</b></div>
+    <div class="kv"><span>الرسوم</span><b>بتتقرا من نص رسالة الكاش نفسها</b></div>
+    <div class="kv"><span>مكسبك الصافي</span><b>عمولتك من الزبون − اللي الرسالة خصمته</b></div>
   </div>
 
   <div class="sec"><h2>الربط التلقائي</h2></div>
@@ -1005,13 +1010,12 @@ function doParse(text) {
   const p = parseSMS(text);
   PARSED = p;
   const s = DB.settings();
-  const fallbackOp = p.type === 'استلام' ? 0 : commissionFor(p.type, p.amount || 0, s.rules);
-  const opFee = p.type === 'استلام' ? 0 : (p.opFee != null ? +p.opFee : fallbackOp);
+  const opFee = p.type === 'استلام' ? 0 : (p.opFee != null ? +p.opFee : 0);
   const clientFee = commissionFor(p.type, p.amount || 0, s.client);
   const out = document.getElementById('parseOut');
   if (!out) return;
-  const feeNote = p.type === 'استلام' ? 'الاستلام مفيش عليه رسوم من المشغّل'
-    : (p.opFee != null ? 'مقروءة من الرسالة' : 'محسوبة 0.5% (الرسالة مفيهاش رسوم)');
+  const feeNote = p.type === 'استلام' ? 'الاستلام مفيش عليه رسوم'
+    : (p.opFee != null ? 'الرسوم متقرية من الرسالة' : 'مفيش رسوم في الرسالة — الخصم صفر');
   out.innerHTML = `
     <div class="card flat" style="margin-top:14px">
       <div class="kv"><span>رقم الطرف التاني</span><b class="num">${p.phone ? `<bdi dir="ltr">${esc(phoneFmt(p.phone))}</bdi>` : '—'}</b></div>
@@ -1024,12 +1028,12 @@ function doParse(text) {
       <div class="field" style="margin-top:0"><label>النوع</label>
         <select id="fType">${TYPES.map(t => `<option ${t === p.type ? 'selected' : ''}>${t}</option>`).join('')}</select>
       </div>
-      <div class="field" style="margin-top:0"><label>رسوم المشغّل</label><input id="fOpFee" inputmode="decimal" value="${opFee}"></div>
-      <div class="field" style="margin-top:0"><label>عمولة المحل</label><input id="fClientFee" inputmode="decimal" value="${clientFee}"></div>
+      <div class="field" style="margin-top:0"><label>خصم الرسالة</label><input id="fOpFee" inputmode="decimal" value="${opFee}"></div>
+      <div class="field" style="margin-top:0"><label>عمولتك من الزبون</label><input id="fClientFee" inputmode="decimal" value="${clientFee}"></div>
     </div>
     <div class="hint" style="margin-top:2px">${feeNote}</div>
     <div class="card flat" style="margin-top:12px;display:flex;justify-content:space-between;align-items:center">
-      <span style="font-size:13px;color:var(--muted)">صافي المكسب</span>
+      <span style="font-size:13px;color:var(--muted)">مكسبك الصافي</span>
       <b class="num" id="fProfit" style="font-size:19px;color:var(--green)">${money(clientFee - opFee)} ج.م</b>
     </div>
     <div class="btns"><button class="btn primary" data-act="save-tx">${ic('check', 18)} احفظ العملية</button></div>
@@ -1048,7 +1052,7 @@ function sheetRule(kind, ty) {
   const s = DB.settings();
   const r = (kind === 'client' ? s.client : s.rules)[ty] || { mode: 'fixed', value: 0 };
   const mode = r.mode || 'fixed';
-  const title = kind === 'client' ? `عمولة المحل من العميل — ${ty}` : `رسوم المشغّل — ${ty}`;
+  const title = kind === 'client' ? `عمولتك من الزبون — ${ty}` : `خصم الرسالة — ${ty}`;
   const sub = kind === 'client'
     ? 'الفلوس اللي بتتاخد من العميل على العملية دي.'
     : 'بتتقرا من الرسالة، والقاعدة دي بديل لما الرسالة تيجي من غير رسوم.';
@@ -1118,17 +1122,17 @@ function readTiers() {
 function sheetTx(id) {
   const t = DB.tx().find(x => x.id === id);
   if (!t) return;
-  const src = t.feeSource === 'sms' ? 'مقروءة من الرسالة'
-    : t.feeSource === 'none' ? 'مفيش رسوم على الاستلام'
-    : (t.feeSource === 'rule' || t.feeSource === 'tiers') ? 'محسوبة 0.5% بحد أقصى 15' : 'متكتبة يدوي';
+  const src = t.feeSource === 'sms' ? 'من الرسالة'
+    : t.feeSource === 'manual' ? 'متكتبة يدوي'
+    : (t.type === 'استلام' ? 'الاستلام مفيش عليه رسوم' : 'مفيش رسوم في الرسالة');
   openSheet(`
     <h3>${esc(t.type)} · ${money(t.amount)} ج.م</h3>
     <div class="sub">${dayLabel(dayKey(t.ts))} · ${timeStr(t.ts)}</div>
     <div class="card flat">
       <div class="kv"><span>الاتجاه</span><b>${t.dir === 'in' ? 'داخل المحفظة' : 'خارج المحفظة'}</b></div>
-      <div class="kv"><span>رسوم المشغّل</span><b class="num">${money(t.opFee)} ج.م <span style="font-size:11px;color:var(--soft)">(${src})</span>${t.feeSource === 'rule' ? ' <span class="est">تقديري</span>' : ''}</b></div>
-      <div class="kv"><span>عمولة المحل من العميل</span><b class="num">${money(t.clientFee)} ج.م</b></div>
-      <div class="kv"><span>صافي المكسب</span><b class="num" style="color:var(--green)">${money(t.profit)} ج.م</b></div>
+      <div class="kv"><span>الرسالة خصمت منك</span><b class="num">${money(t.opFee)} ج.م <span style="font-size:11px;color:var(--soft)">(${src})</span></b></div>
+      <div class="kv"><span>عمولتك من الزبون</span><b class="num">${money(t.clientFee)} ج.م</b></div>
+      <div class="kv"><span>مكسبك الصافي</span><b class="num" style="color:var(--green)">${money(t.profit)} ج.م</b></div>
       <div class="kv"><span>رقم الطرف التاني</span><b class="num">${t.phone ? `<bdi dir="ltr">${esc(phoneFmt(t.phone))}</bdi>` : '—'}</b></div>
       <div class="kv"><span>شبكة الطرف التاني</span><b>${t.net ? esc(t.net) : 'مش معروفة'}</b></div>
       ${t.balance != null ? `<div class="kv"><span>الرصيد وقتها</span><b class="num">${money(t.balance)} ج.م</b></div>` : ''}
@@ -1286,8 +1290,7 @@ document.getElementById('sheet').addEventListener('click', async e => {
     const type = document.getElementById('fType').value;
     if (!amount) { toast('اكتب المبلغ الأول'); return; }
     const s = DB.settings();
-    const autoOp = type === 'استلام' ? 0
-      : (PARSED && PARSED.opFee != null ? +PARSED.opFee : commissionFor(type, amount, s.rules));
+    const autoOp = type === 'استلام' ? 0 : (PARSED && PARSED.opFee != null ? +PARSED.opFee : 0);
     const autoClient = commissionFor(type, amount, s.client);
     const opIn = parseFloat(document.getElementById('fOpFee').value);
     const clIn = parseFloat(document.getElementById('fClientFee').value);
