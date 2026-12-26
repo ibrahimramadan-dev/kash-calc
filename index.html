@@ -598,8 +598,9 @@ const DAYS = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربع�
 
 function money(n) {
   const v = Math.round((+n || 0) * 100) / 100;
-  return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
+const money2 = n => (Math.round((+n || 0) * 100) / 100).toFixed(2);
 function dayKey(d) {
   const x = new Date(d);
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
@@ -698,10 +699,10 @@ function toCSV(rows) {
     const d = new Date(t.ts);
     const cells = [
       dayKey(d), timeStr(t.ts), t.type, t.dir === 'in' ? 'داخل' : 'خارج',
-      t.amount, t.opFee, t.clientFee, t.profit, t.phone || '',
+      money2(t.amount), money2(t.opFee), money2(t.clientFee), money2(t.profit), t.phone || '',
       t.net || networkOf(t.phone),
       t.feeSource === 'sms' ? 'أيوه' : t.feeSource === 'manual' ? 'متكتبة يدوي' : 'لأ — مفيش رسوم في الرسالة',
-      t.balance == null ? '' : t.balance, t.cashback == null ? '' : t.cashback,
+      t.balance == null ? '' : money2(t.balance), t.cashback == null ? '' : money2(t.cashback),
       t.source === 'demo' ? 'تجريبي' : t.source === 'webhook' ? 'رسالة' : 'يدوي',
       (t.raw || '').replace(/\s+/g, ' ')
     ].map(v => `"${String(v).replace(/"/g, '""')}"`);
@@ -885,6 +886,17 @@ function renderReports() {
   }
   const max = Math.max(1, ...days.map(d => Math.abs(d.profit)));
 
+  const NETS = ['فودافون', 'اتصالات', 'أورنج', 'وي'];
+  const netOf = t => t.net || networkOf(t.phone);
+  const netStats = NETS.map(n => {
+    const g = list.filter(t => netOf(t) === n);
+    return { n, c: g.length, amt: sum(g, x => x.amount), p: sum(g, x => x.profit) };
+  }).filter(x => x.c > 0);
+  const unknown = list.filter(t => !NETS.includes(netOf(t)));
+  if (unknown.length) netStats.push({ n: 'مش معروفة', c: unknown.length, amt: sum(unknown, x => x.amount), p: sum(unknown, x => x.profit) });
+  const maxCount = Math.max(1, ...netStats.map(x => x.c));
+  const maxNetProfit = Math.max(1, ...netStats.map(x => Math.abs(x.p)));
+
   return `
   <div class="sec" style="margin-top:16px"><h2>التقارير</h2></div>
   <div class="chips">
@@ -916,6 +928,33 @@ function renderReports() {
       ${days.map(d => `<div class="bar"><b class="num">${d.profit ? money(d.profit) : ''}</b><i style="height:${Math.max(3, (Math.abs(d.profit) / max) * 78)}%"></i><span>${d.label}</span></div>`).join('')}
     </div>
   </div>
+
+  <div class="sec"><h2>الشبكات</h2></div>
+  <div class="card">
+    ${netStats.length ? `<table class="tbl">
+      <thead><tr><th>الشبكة</th><th>عدد العمليات</th><th>إجمالي المبالغ</th><th style="text-align:left">إجمالي المكسب</th></tr></thead>
+      <tbody>${netStats.map(x => `<tr><td>${esc(x.n)}</td><td class="num">${x.c}</td>
+        <td class="num">${money(x.amt)}</td>
+        <td class="l num" style="color:var(--green);font-weight:800">${money(x.p)}</td></tr>`).join('')}</tbody>
+    </table>` : `<div class="empty"><span class="em">${ic('info', 34)}</span>مفيش عمليات في الفترة دي.</div>`}
+    <p class="note" style="margin-top:10px">المبالغ بالجنيه، وكل رقم بمنزلتين عشريتين (بالقرش).</p>
+  </div>
+
+  ${netStats.length ? `<div class="sec"><h2>أكتر شبكة شغل</h2></div>
+  <div class="card">
+    <div class="chart">
+      ${netStats.slice().sort((a, b) => b.c - a.c).map(x => `<div class="bar"><b class="num">${x.c}</b><i style="height:${Math.max(3, (x.c / maxCount) * 78)}%"></i><span>${esc(x.n)}</span></div>`).join('')}
+    </div>
+    <p class="note" style="margin-top:8px">عدد العمليات على كل شبكة.</p>
+  </div>
+
+  <div class="sec"><h2>أكتر شبكة مكسب</h2></div>
+  <div class="card">
+    <div class="chart">
+      ${netStats.slice().sort((a, b) => b.p - a.p).map(x => `<div class="bar"><b class="num">${money(x.p)}</b><i style="height:${Math.max(3, (Math.abs(x.p) / maxNetProfit) * 78)}%"></i><span>${esc(x.n)}</span></div>`).join('')}
+    </div>
+    <p class="note" style="margin-top:8px">إجمالي المكسب من كل شبكة بالجنيه.</p>
+  </div>` : ''}
 
   <div class="btns two">
     <button class="btn dark" data-act="csv">${ic('download', 17)} تصدير CSV</button>
