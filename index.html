@@ -1285,12 +1285,18 @@ document.getElementById('sheet').addEventListener('click', async e => {
     const amount = parseFloat(document.getElementById('fAmount').value) || (PARSED && PARSED.amount) || 0;
     const type = document.getElementById('fType').value;
     if (!amount) { toast('اكتب المبلغ الأول'); return; }
-    const opFee = parseFloat(document.getElementById('fOpFee').value);
-    const clientFee = parseFloat(document.getElementById('fClientFee').value);
+    const s = DB.settings();
+    const autoOp = type === 'استلام' ? 0
+      : (PARSED && PARSED.opFee != null ? +PARSED.opFee : commissionFor(type, amount, s.rules));
+    const autoClient = commissionFor(type, amount, s.client);
+    const opIn = parseFloat(document.getElementById('fOpFee').value);
+    const clIn = parseFloat(document.getElementById('fClientFee').value);
+    // لو المستخدم ما غيّرش الرقم المحسوب، نسيب النظام يحدد مصدر الرسوم (من الرسالة / تقديرية)
+    const opFee = (isNaN(opIn) || Math.abs(opIn - autoOp) < 0.005) ? null : opIn;
+    const clientFee = (isNaN(clIn) || Math.abs(clIn - autoClient) < 0.005) ? null : clIn;
     const tx = buildTx(PARSED || {}, {
       type, amount,
-      opFee: isNaN(opFee) ? null : opFee,
-      clientFee: isNaN(clientFee) ? null : clientFee,
+      opFee, clientFee,
       raw: document.getElementById('smsText').value.trim(),
       source: 'manual'
     });
