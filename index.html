@@ -247,14 +247,14 @@ const DEFAULT_TIERS = [
   { upTo: 3000, fee: 15 },
   { upTo: null, fee: 15 }
 ];
-/* العمولة اللي بتتاخد من العميل — قيمة مؤقتة لحد ما تتحدد */
-const CLIENT_TIERS = [
+/* عمولة المحل اللي بتتاخد من العميل */
+const CLIENT_TRANSFER = { mode: 'percent', value: 1, min: 0, max: 0 };
+const CLIENT_RECEIVE_TIERS = [
+  { upTo: 500, fee: 5 },
   { upTo: 1000, fee: 10 },
-  { upTo: 2000, fee: 15 },
-  { upTo: 3000, fee: 20 },
-  { upTo: null, fee: 20 }
+  { upTo: null, fee: 15 }
 ];
-const RULES_VERSION = 3;
+const RULES_VERSION = 4;
 
 const tiers = t => JSON.parse(JSON.stringify(t));
 
@@ -268,8 +268,8 @@ const DEFAULT_SETTINGS = {
   },
   // العمولة اللي بتتاخد من العميل
   client: {
-    'تحويل': { mode: 'tiers', tiers: tiers(CLIENT_TIERS), value: 0, min: 0, max: 0 },
-    'استلام': { mode: 'tiers', tiers: tiers(CLIENT_TIERS), value: 0, min: 0, max: 0 },
+    'تحويل': { mode: 'percent', value: 1, min: 0, max: 0 },
+    'استلام': { mode: 'tiers', tiers: tiers(CLIENT_RECEIVE_TIERS), value: 0, min: 0, max: 0 },
     'فاتورة': { mode: 'percent', value: 1, min: 0, max: 0 }
   },
   rulesVersion: RULES_VERSION,
@@ -346,8 +346,8 @@ function normalizeState(s) {
   if (!(out.settings.rulesVersion >= RULES_VERSION)) {
     out.settings.rules['تحويل'] = { mode: 'tiers', tiers: tiers(DEFAULT_TIERS), value: 0, min: 0, max: 0 };
     out.settings.rules['استلام'] = { mode: 'tiers', tiers: tiers(DEFAULT_TIERS), value: 0, min: 0, max: 0 };
-    out.settings.client['تحويل'] = { mode: 'tiers', tiers: tiers(CLIENT_TIERS), value: 0, min: 0, max: 0 };
-    out.settings.client['استلام'] = { mode: 'tiers', tiers: tiers(CLIENT_TIERS), value: 0, min: 0, max: 0 };
+    out.settings.client['تحويل'] = { mode: 'percent', value: 1, min: 0, max: 0 };
+    out.settings.client['استلام'] = { mode: 'tiers', tiers: tiers(CLIENT_RECEIVE_TIERS), value: 0, min: 0, max: 0 };
     out.settings.rulesVersion = RULES_VERSION;
   }
   out.tx = out.tx.map(t => {
@@ -923,7 +923,7 @@ function renderSettings() {
 
   <div class="sec"><h2>العمولة اللي بتاخدها من العميل</h2></div>
   <div class="card">${TYPES.map(ty => ruleRowHtml('client', ty)).join('')}
-    <p class="hint">دي الفلوس اللي بتتاخد من العميل على العملية. القيم الحالية مؤقتة — قولنا بتاخد كام بالظبط ونظبطها في ثانية.</p>
+    <p class="hint">دي الفلوس اللي بتتاخد من العميل على العملية. المكسب = العمولة دي ناقص رسوم المشغّل.</p>
   </div>
 
   <div class="sec"><h2>رسوم المشغّل</h2></div>
@@ -1121,14 +1121,14 @@ function sheetHelp() {
     <div class="banner">${ic('info', 15)}<div>لو التطبيق طلب صلاحية قراءة الرسائل، اسمح له — من غيرها مش هيشوف الرسايل.</div></div>`
     : `
     <ul class="steps">
-      <li>افتح <b>ضيف عملية من رسالة</b> والصق نص رسالة الكاش — السيستم يقراها لوحده في ثانية.</li>
+      <li>النسخة اللي معاك دلوقتي <b>يدوية</b>: بتفتح <b>ضيف عملية من رسالة</b> وتلصق نص رسالة الكاش — السيستم يقراها لوحده في ثانية.</li>
       <li>راجع المبلغ والرسوم والعمولة واضغط <b>احفظ العملية</b>.</li>
-      <li>لو عايزها <b>تلقائية 100%</b> من غير لصق: النسخة دي بتتركّب على استضافة، وأول ما يبقى ليها لينك، لينك استقبال الرسايل بيظهر هنا وتظبطه في تطبيق <b>SMS Forwarder</b> في دقيقة.</li>
+      <li>كل حاجة بتتحفظ على الموبايل نفسه، وتقدر تصدّر نسخة احتياطية في أي وقت من التقارير — فلو غيّرت الموبايل ترجّع شغلك في ثانية.</li>
     </ul>
-    <div class="banner">${ic('info', 15)}<div>النسخة اللي معاك دلوقتي بتحفظ على الموبايل نفسه — وتقدر تصدّر نسخة احتياطية في أي وقت من التقارير.</div></div>`;
+    <div class="banner">${ic('info', 15)}<div>الربط التلقائي (إن الرسالة تدخل لوحدها من غير لصق) محتاج نسخة متثبتة على استضافة — لسه مش مفعّل، وهنفعّله لما تحب.</div></div>`;
   openSheet(`
-    <h3>${server ? 'الربط التلقائي في ٣ خطوات' : 'تسجيل العمليات'}</h3>
-    <div class="sub">${server ? 'كل رسالة كاش تدخل لوحدها من غير ما تفتح حاجة.' : 'أسرع طريقة دلوقتي، وإزاي نخليها تلقائية بعدين.'}</div>
+    <h3>${server ? 'الربط التلقائي في ٣ خطوات' : 'تسجيل العمليات (النسخة اليدوية)'}</h3>
+    <div class="sub">${server ? 'كل رسالة كاش تدخل لوحدها من غير ما تفتح حاجة.' : 'بتلصق الرسالة، والسيستم يقراها ويحسب المكسب.'}</div>
     ${body}
     <div class="btns"><button class="btn ghost" data-act="close-sheet">تمام</button></div>
   `);
